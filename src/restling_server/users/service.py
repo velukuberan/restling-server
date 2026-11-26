@@ -97,6 +97,10 @@ class InvalidCredentialsError(Exception):
     """The supplied login credentials are invalid."""
 
 
+class InvalidCurrentPasswordError(Exception):
+    """The supplied current password is incorrect."""
+
+
 class SessionNotFoundError(InvalidCredentialsError):
     """The requested session does not belong to the user or does not exist."""
 
@@ -1204,7 +1208,7 @@ def change_user_password(
             current_password,
             user.password_hash,
         ):
-            raise InvalidCredentialsError("Invalid current password.")
+            raise InvalidCurrentPasswordError("Invalid current password.")
 
         # Enforce the existing password policy.
         validate_password(new_password)

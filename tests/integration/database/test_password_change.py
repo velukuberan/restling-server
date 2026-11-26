@@ -22,6 +22,7 @@ from restling_server.users.passwords import (
 )
 from restling_server.users.service import (
     InvalidCredentialsError,
+    InvalidCurrentPasswordError,
     LoginResult,
     PasswordUnchangedError,
     authenticate_access_token,
@@ -243,7 +244,7 @@ def test_password_change_revokes_all_sessions_and_credentials(
         (
             "An incorrect current password #1234",
             NEW_PASSWORD,
-            InvalidCredentialsError,
+            InvalidCurrentPasswordError,
         ),
         (
             PASSWORD,

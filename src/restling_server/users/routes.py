@@ -93,6 +93,7 @@ from restling_server.users.service import (
     EmailUnchangedError,
     InvalidActivationTokenError,
     InvalidCredentialsError,
+    InvalidCurrentPasswordError,
     InvalidEmailChangeTokenError,
     InvalidPasswordResetTokenError,
     InvitationNotAllowedError,
@@ -288,7 +289,7 @@ def complete_password_reset(
             status_code=400,
             content={
                 "error": {
-                    "code": "INVALID_PASSWORD_RESET_TOKEN",
+                    "code": "INVALID_RESET_TOKEN",
                     "message": "Invalid or expired password-reset credential.",
                 }
             },
@@ -309,64 +310,6 @@ def complete_password_reset(
     response.headers["Cache-Control"] = "no-store"
 
     return ResetPasswordResponse(message="Password reset successfully.")
-
-
-@router.post(
-    "/change-password",
-    status_code=204,
-    response_class=Response,
-    response_model=None,
-)
-def change_password(
-    payload: ChangePasswordRequest,
-    credentials: LogoutCredentials,
-    session: DbSession,
-) -> Response:
-    """Change the authenticated user's password."""
-    if credentials is None:
-        return unauthorized_logout_response()
-
-    try:
-        change_user_password(
-            session,
-            access_token=credentials.credentials,
-            current_password=payload.current_password,
-            new_password=payload.new_password,
-        )
-
-    except InvalidCredentialsError:
-        return unauthorized_logout_response()
-
-    except PasswordUnchangedError:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "error": {
-                    "code": "PASSWORD_UNCHANGED",
-                    "message": (
-                        "The new password must differ from the current password."
-                    ),
-                }
-            },
-            headers={"Cache-Control": "no-store"},
-        )
-
-    except ValueError:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "error": {
-                    "code": "PASSWORD_POLICY_VIOLATION",
-                    "message": "Password does not meet the required policy.",
-                }
-            },
-            headers={"Cache-Control": "no-store"},
-        )
-
-    return Response(
-        status_code=204,
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 @router.post(
@@ -478,6 +421,76 @@ def update_my_profile(
 
     return UserDetailResponse(
         data=UserDetail.model_validate(user),
+    )
+
+
+@users_router.post(
+    "/me/change-password",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    credentials: LogoutCredentials,
+    session: DbSession,
+) -> Response:
+    """Change the authenticated user's password."""
+    if credentials is None:
+        return unauthorized_logout_response()
+
+    try:
+        change_user_password(
+            session,
+            access_token=credentials.credentials,
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+        )
+
+    except InvalidCredentialsError:
+        return unauthorized_logout_response()
+
+    except InvalidCurrentPasswordError:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "code": "INVALID_CURRENT_PASSWORD",
+                    "message": "The current password is incorrect.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except PasswordUnchangedError:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "PASSWORD_UNCHANGED",
+                    "message": (
+                        "The new password must differ from the current password."
+                    ),
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except ValueError:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "PASSWORD_POLICY_VIOLATION",
+                    "message": "Password does not meet the required policy.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return Response(
+        status_code=204,
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1707,7 +1720,7 @@ def revoke_user_invitations_as_administrator(
 
 
 @users_router.post(
-    "/{user_id}/reset-password",
+    "/{user_id}/password-reset",
     response_model=AdministratorPasswordResetResponse,
     status_code=200,
 )

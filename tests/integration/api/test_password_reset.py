@@ -91,7 +91,7 @@ def test_reset_password_endpoint_succeeds_and_rejects_replay(
             assert replay_response.status_code == 400
             assert replay_response.json() == {
                 "error": {
-                    "code": "INVALID_PASSWORD_RESET_TOKEN",
+                    "code": "INVALID_RESET_TOKEN",
                     "message": "Invalid or expired password-reset credential.",
                 }
             }

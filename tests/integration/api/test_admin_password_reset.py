@@ -111,7 +111,7 @@ def test_administrator_can_issue_password_reset_link(
     user_id = UUID(accounts["user_id"])
 
     response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -176,7 +176,7 @@ def test_password_reset_requires_authentication(
     headers = auth(token) if token is not None else {}
 
     response = api_client.post(
-        f"/api/v1/users/{accounts['user_id']}/reset-password",
+        f"/api/v1/users/{accounts['user_id']}/password-reset",
         headers=headers,
     )
 
@@ -190,7 +190,7 @@ def test_regular_user_cannot_issue_password_reset_link(
 ) -> None:
     """Ordinary users cannot issue administrator reset links."""
     response = api_client.post(
-        f"/api/v1/users/{accounts['administrator_id']}/reset-password",
+        f"/api/v1/users/{accounts['administrator_id']}/password-reset",
         headers=auth(accounts["user_token"]),
     )
 
@@ -204,7 +204,7 @@ def test_password_reset_rejects_unknown_user(
 ) -> None:
     """An administrator cannot issue a reset link for an unknown user."""
     response = api_client.post(
-        f"/api/v1/users/{uuid7()}/reset-password",
+        f"/api/v1/users/{uuid7()}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -237,7 +237,7 @@ def test_password_reset_rejects_pending_user(
         session.commit()
 
     response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -261,7 +261,7 @@ def test_administrator_can_issue_reset_link_for_suspended_user(
     assert suspension.status_code == 204
 
     response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=headers,
     )
 
@@ -277,7 +277,7 @@ def test_reissuing_password_reset_revokes_previous_token(
     """Only the latest issued password-reset credential remains usable."""
     user_id = UUID(accounts["user_id"])
     headers = auth(accounts["administrator_token"])
-    endpoint = f"/api/v1/users/{user_id}/reset-password"
+    endpoint = f"/api/v1/users/{user_id}/password-reset"
 
     first_response = api_client.post(endpoint, headers=headers)
     assert first_response.status_code == 200
@@ -330,7 +330,7 @@ def test_issuing_password_reset_preserves_existing_session(
 ) -> None:
     """Issuing a reset link alone does not invalidate existing sessions."""
     response = api_client.post(
-        f"/api/v1/users/{accounts['user_id']}/reset-password",
+        f"/api/v1/users/{accounts['user_id']}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -355,7 +355,7 @@ def test_password_reset_requires_configured_public_url(
     monkeypatch.setattr(app.state.settings, "public_url", None)
 
     response = api_client.post(
-        f"/api/v1/users/{accounts['user_id']}/reset-password",
+        f"/api/v1/users/{accounts['user_id']}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -389,7 +389,7 @@ def test_concurrent_password_reset_requests_leave_one_usable_token(
         barrier.wait(timeout=10)
 
         response = api_client.post(
-            f"/api/v1/users/{user_id}/reset-password",
+            f"/api/v1/users/{user_id}/password-reset",
             headers=headers,
         )
 
@@ -467,7 +467,7 @@ def test_revoked_administrator_session_cannot_issue_password_reset(
     assert logout.status_code == 204
 
     response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=headers,
     )
 
@@ -511,7 +511,7 @@ def test_expired_administrator_token_cannot_issue_password_reset(
             access_token.expires_at = now - timedelta(minutes=5)
 
     response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=auth(administrator_token),
     )
 
@@ -542,7 +542,7 @@ def test_password_reset_authorization_precedes_configuration(
     administrator_id = UUID(accounts["administrator_id"])
 
     response = api_client.post(
-        f"/api/v1/users/{administrator_id}/reset-password",
+        f"/api/v1/users/{administrator_id}/password-reset",
         headers=auth(accounts["user_token"]),
     )
 
@@ -572,7 +572,7 @@ def test_failed_password_reset_reissue_preserves_previous_token(
     administrator_id = UUID(accounts["administrator_id"])
 
     headers = auth(accounts["administrator_token"])
-    endpoint = f"/api/v1/users/{user_id}/reset-password"
+    endpoint = f"/api/v1/users/{user_id}/password-reset"
 
     first_response = api_client.post(
         endpoint,
@@ -636,7 +636,7 @@ def test_administrator_assisted_password_recovery_completes_successfully(
     new_password = "A new secure password recovery passphrase #9284"
 
     issue_response = api_client.post(
-        f"/api/v1/users/{user_id}/reset-password",
+        f"/api/v1/users/{user_id}/password-reset",
         headers=auth(accounts["administrator_token"]),
     )
 
@@ -679,7 +679,7 @@ def test_administrator_assisted_password_recovery_completes_successfully(
     )
 
     assert repeated_reset.status_code == 400
-    assert repeated_reset.json()["error"]["code"] == ("INVALID_PASSWORD_RESET_TOKEN")
+    assert repeated_reset.json()["error"]["code"] == ("INVALID_RESET_TOKEN")
 
     with Session(test_engine) as session:
         user = session.get(User, user_id)
@@ -755,7 +755,7 @@ def test_password_reset_revalidates_administrator_after_account_lock(
 
     def issue_reset() -> int:
         response = api_client.post(
-            f"/api/v1/users/{user_id}/reset-password",
+            f"/api/v1/users/{user_id}/password-reset",
             headers=auth(administrator_token),
         )
 
@@ -873,3 +873,14 @@ def test_password_reset_revalidates_administrator_after_account_lock(
     )
 
     assert profile.status_code == 200
+
+
+def test_legacy_administrator_password_reset_endpoint_is_not_exposed(
+    api_client: TestClient,
+) -> None:
+    """Only the agreed administrator password-reset endpoint is exposed."""
+    response = api_client.post(
+        f"/api/v1/users/{uuid7()}/reset-password",
+    )
+
+    assert response.status_code == 404

@@ -1565,4 +1565,4 @@ def test_admin_email_change_invalidates_outstanding_password_reset(
 
     assert reset_response.status_code == 400
 
-    assert reset_response.json()["error"]["code"] == ("INVALID_PASSWORD_RESET_TOKEN")
+    assert reset_response.json()["error"]["code"] == ("INVALID_RESET_TOKEN")

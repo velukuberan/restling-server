@@ -24,7 +24,7 @@ from restling_server.users.tokens import generate_token, hash_token
 EMAIL = "password-change@example.com"
 PASSWORD = "A secure current password passphrase #8472"
 NEW_PASSWORD = "A secure replacement passphrase #9274"
-ENDPOINT = "/api/v1/auth/change-password"
+ENDPOINT = "/api/v1/users/me/change-password"
 
 
 def create_account(
@@ -227,7 +227,7 @@ def test_change_password_revokes_all_sessions_and_credentials(
 
     assert reset_response.status_code == 400
 
-    assert reset_response.json()["error"]["code"] == ("INVALID_PASSWORD_RESET_TOKEN")
+    assert reset_response.json()["error"]["code"] == ("INVALID_RESET_TOKEN")
 
     # The previously issued email-change credential must be unusable.
     verification_response = api_client.post(
@@ -320,8 +320,8 @@ def test_change_password_requires_authentication(
         (
             "An incorrect current password #1234",
             NEW_PASSWORD,
-            401,
-            "UNAUTHORIZED",
+            400,
+            "INVALID_CURRENT_PASSWORD",
         ),
         (
             PASSWORD,
@@ -391,8 +391,7 @@ def test_rejected_password_change_preserves_account_state(
     assert response.json()["error"]["code"] == expected_code
     assert response.headers["cache-control"] == "no-store"
 
-    if expected_status == 401:
-        assert response.headers["www-authenticate"] == "Bearer"
+    assert "www-authenticate" not in response.headers
 
     assert current_password not in response.text
     assert PASSWORD not in response.text
@@ -730,3 +729,18 @@ def test_change_password_rejects_ineligible_authentication(
         ).all()
 
         assert audit_events == []
+
+
+def test_legacy_password_change_endpoint_is_not_exposed(
+    api_client: TestClient,
+) -> None:
+    """Only the agreed password-change endpoint is exposed."""
+    response = api_client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": PASSWORD,
+            "new_password": NEW_PASSWORD,
+        },
+    )
+
+    assert response.status_code == 404
