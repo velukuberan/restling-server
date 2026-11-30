@@ -21,12 +21,14 @@ from restling_server.users.models import (
 from restling_server.users.passwords import verify_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    InvalidEmailChangeTokenError,
     InvalidPasswordResetTokenError,
     PasswordResetNotAllowedError,
     authenticate_access_token,
     issue_password_reset_token,
     refresh_session,
     reset_user_password,
+    verify_email_change,
 )
 from restling_server.users.tokens import generate_token, hash_token
 
@@ -1100,3 +1102,170 @@ def test_password_reset_issuance_audit_rolls_back_on_failure(
         ).all()
         assert len(events) == 1
         assert events[0].actor_user_id == administrator_id
+
+
+def test_password_reset_revokes_email_change_credentials(
+    test_engine: Engine,
+    reset_accounts: tuple[UUID, UUID],
+) -> None:
+    """Password recovery invalidates outstanding email-change credentials."""
+    administrator_id, user_id = reset_accounts
+
+    raw_email_change_token = generate_token()
+    raw_admin_email_change_token = generate_token()
+
+    now = datetime.now(UTC)
+
+    with Session(test_engine) as session:
+        with session.begin():
+            user = session.get(User, user_id)
+
+            assert user is not None
+
+            original_email = user.email
+
+            email_change_token = OneTimeToken(
+                user_id=user_id,
+                purpose="email_change",
+                token_hash=hash_token(raw_email_change_token),
+                pending_email="changed-user@example.com",
+                created_at=now,
+                expires_at=now + timedelta(minutes=30),
+            )
+
+            admin_email_change_token = OneTimeToken(
+                user_id=administrator_id,
+                purpose="email_change",
+                token_hash=hash_token(raw_admin_email_change_token),
+                pending_email="changed-admin@example.com",
+                created_at=now,
+                expires_at=now + timedelta(minutes=30),
+            )
+
+            session.add_all(
+                [
+                    email_change_token,
+                    admin_email_change_token,
+                ]
+            )
+
+            session.flush()
+
+            email_change_token_id = email_change_token.id
+            admin_email_change_token_id = admin_email_change_token.id
+
+    with Session(test_engine) as session:
+        raw_reset_token, _ = issue_password_reset_token(
+            session,
+            actor_id=administrator_id,
+            user_id=user_id,
+            expiry_minutes=30,
+        )
+
+    # Complete password recovery.
+    with Session(test_engine) as session:
+        reset_user_password(
+            session,
+            token=raw_reset_token,
+            new_password="A secure replacement passphrase #8472",
+        )
+
+    # Verify that only the affected user's credential was revoked.
+    with Session(test_engine) as session:
+        stored_token = session.get(
+            OneTimeToken,
+            email_change_token_id,
+        )
+
+        assert stored_token is not None
+        assert stored_token.revoked_at is not None
+        assert stored_token.consumed_at is None
+
+        admin_token = session.get(
+            OneTimeToken,
+            admin_email_change_token_id,
+        )
+
+        assert admin_token is not None
+        assert admin_token.revoked_at is None
+        assert admin_token.consumed_at is None
+
+    # The previously issued credential must no longer change the email.
+    with Session(test_engine) as session:
+        with pytest.raises(InvalidEmailChangeTokenError):
+            verify_email_change(
+                session,
+                token=raw_email_change_token,
+            )
+
+    with Session(test_engine) as session:
+        user = session.get(User, user_id)
+
+        assert user is not None
+        assert user.email == original_email
+
+
+def test_rejected_password_reset_preserves_email_change_credentials(
+    test_engine: Engine,
+    reset_accounts: tuple[UUID, UUID],
+) -> None:
+    """Password-policy failure must not invalidate email-change credentials."""
+    administrator_id, user_id = reset_accounts
+
+    raw_email_change_token = generate_token()
+
+    now = datetime.now(UTC)
+
+    with Session(test_engine) as session:
+        with session.begin():
+            email_change_token = OneTimeToken(
+                user_id=user_id,
+                purpose="email_change",
+                token_hash=hash_token(raw_email_change_token),
+                pending_email="changed-user@example.com",
+                created_at=now,
+                expires_at=now + timedelta(minutes=30),
+            )
+
+            session.add(email_change_token)
+            session.flush()
+
+            email_change_token_id = email_change_token.id
+
+    with Session(test_engine) as session:
+        raw_reset_token, _ = issue_password_reset_token(
+            session,
+            actor_id=administrator_id,
+            user_id=user_id,
+            expiry_minutes=30,
+        )
+
+    # Reject the password reset because of an invalid new password.
+    with Session(test_engine) as session:
+        with pytest.raises(ValueError):
+            reset_user_password(
+                session,
+                token=raw_reset_token,
+                new_password="short",
+            )
+
+    # Both credentials must remain unconsumed and unrevoked.
+    with Session(test_engine) as session:
+        email_change_token = session.get(
+            OneTimeToken,
+            email_change_token_id,
+        )
+
+        assert email_change_token is not None
+        assert email_change_token.revoked_at is None
+        assert email_change_token.consumed_at is None
+
+        reset_token = session.scalar(
+            select(OneTimeToken).where(
+                OneTimeToken.token_hash == hash_token(raw_reset_token)
+            )
+        )
+
+        assert reset_token is not None
+        assert reset_token.revoked_at is None
+        assert reset_token.consumed_at is None

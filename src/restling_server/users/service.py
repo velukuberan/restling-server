@@ -1098,6 +1098,22 @@ def reset_user_password(
         validate_password(new_password)
         new_password_hash = hash_password(new_password)
 
+        # Invalidate outstanding email-change credentials.
+        email_change_tokens = session.scalars(
+            select(OneTimeToken)
+            .where(
+                OneTimeToken.user_id == user.id,
+                OneTimeToken.purpose == "email_change",
+                OneTimeToken.consumed_at.is_(None),
+                OneTimeToken.revoked_at.is_(None),
+            )
+            .order_by(OneTimeToken.id)
+            .with_for_update()
+        ).all()
+
+        for email_change_token in email_change_tokens:
+            email_change_token.revoked_at = now
+
         # Lock and revoke all non-revoked login sessions.
         login_sessions = session.scalars(
             select(LoginSession)
