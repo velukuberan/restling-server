@@ -2117,6 +2117,56 @@ def activate_user(
         session.flush()
 
 
+def _create_login_session(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+    access_token_expiry_minutes: int,
+    refresh_session_expiry_days: int,
+) -> LoginResult:
+    """Create a login session within an existing write transaction."""
+    raw_access_token = generate_token()
+    raw_refresh_token = generate_token()
+
+    session_expires_at = now + timedelta(
+        days=refresh_session_expiry_days,
+    )
+
+    access_token_expires_at = min(
+        now + timedelta(minutes=access_token_expiry_minutes),
+        session_expires_at,
+    )
+
+    login_session = LoginSession(
+        user_id=user_id,
+        refresh_token_hash=hash_token(raw_refresh_token),
+        created_at=now,
+        expires_at=session_expires_at,
+    )
+
+    session.add(login_session)
+    session.flush()
+
+    access_token = AccessToken(
+        session_id=login_session.id,
+        token_hash=hash_token(raw_access_token),
+        created_at=now,
+        expires_at=access_token_expires_at,
+    )
+
+    session.add(access_token)
+    session.flush()
+
+    return LoginResult(
+        session_id=login_session.id,
+        access_token=raw_access_token,
+        refresh_token=raw_refresh_token,
+        access_token_expires_at=access_token_expires_at,
+        session_expires_at=session_expires_at,
+    )
+
+
 def login_user(
     session: Session,
     *,
@@ -2178,42 +2228,12 @@ def login_user(
         if active_session_count >= max_active_sessions:
             raise SessionLimitReachedError("Maximum active sessions reached.")
 
-        raw_access_token = generate_token()
-        raw_refresh_token = generate_token()
-
-        session_expires_at = now + timedelta(days=refresh_session_expiry_days)
-
-        access_token_expires_at = min(
-            now + timedelta(minutes=access_token_expiry_minutes),
-            session_expires_at,
-        )
-
-        login_session = LoginSession(
+        result = _create_login_session(
+            session,
             user_id=user.id,
-            refresh_token_hash=hash_token(raw_refresh_token),
-            created_at=now,
-            expires_at=session_expires_at,
-        )
-
-        session.add(login_session)
-        session.flush()
-
-        access_token = AccessToken(
-            session_id=login_session.id,
-            token_hash=hash_token(raw_access_token),
-            created_at=now,
-            expires_at=access_token_expires_at,
-        )
-
-        session.add(access_token)
-        session.flush()
-
-        result = LoginResult(
-            session_id=login_session.id,
-            access_token=raw_access_token,
-            refresh_token=raw_refresh_token,
-            access_token_expires_at=access_token_expires_at,
-            session_expires_at=session_expires_at,
+            now=now,
+            access_token_expiry_minutes=access_token_expiry_minutes,
+            refresh_session_expiry_days=refresh_session_expiry_days,
         )
 
     return result
