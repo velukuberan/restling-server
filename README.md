@@ -234,20 +234,24 @@ STARTTLS or TLS.
 
 ### Authentication configuration
 
-Restling Server supports configurable token lifetimes and
-concurrent session limits:
+Restling Server supports configurable token lifetimes,
+concurrent session limits, and credential retention:
 
 | Environment variable | Default | Description |
 | --- | --- | --- |
 | `RESTLING_ACCESS_TOKEN_EXPIRY_MINUTES` | `15` | Access-token lifetime in minutes |
 | `RESTLING_REFRESH_SESSION_EXPIRY_DAYS` | `7` | Absolute refresh-session lifetime in days |
 | `RESTLING_MAX_ACTIVE_SESSIONS` | `2` | Maximum concurrent active sessions per user |
+| `RESTLING_SESSION_RECOVERY_EXPIRY_MINUTES` | `5` | Restricted session-recovery credential lifetime in minutes |
+| `RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS` | `30` | Historical session-recovery credential retention in days |
 
-All three settings must be positive integers.
+All settings must be positive integers.
 
-These settings are currently available in configuration.
-Login, token issuance, refresh, and session management
-endpoints are not yet implemented.
+Login, token issuance, refresh, and authenticated session
+management are implemented.
+
+Session-recovery configuration is available, but recovery
+endpoints and scheduled credential cleanup are not yet implemented.
 
 ### Security and operational safeguards
 
