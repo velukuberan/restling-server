@@ -488,6 +488,77 @@ class RefreshTokenHistory(Base):
     )
 
 
+class SessionRecoveryToken(Base):
+    """Restricted credential for recovering an available login session."""
+
+    __tablename__ = "session_recovery_tokens"
+
+    __table_args__ = (
+        CheckConstraint(
+            "LENGTH(TRIM(token_hash)) > 0",
+            name="ck_session_recovery_tokens_hash_not_empty",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="ck_session_recovery_tokens_expiry",
+        ),
+        CheckConstraint(
+            "consumed_at IS NULL OR revoked_at IS NULL",
+            name="ck_session_recovery_tokens_terminal_state",
+        ),
+        UniqueConstraint(
+            "token_hash",
+            name="session_recovery_tokens_token_hash_key",
+        ),
+        Index(
+            "ix_session_recovery_tokens_user_id",
+            "user_id",
+        ),
+        Index(
+            "ix_session_recovery_tokens_expires_at",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True, native_uuid=True),
+        primary_key=True,
+        default=uuid7,
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True, native_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False,
+    )
+
+    token_hash: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
 class AuditLog(Base):
     """Historical record of a security-relevant event."""
 
