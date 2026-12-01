@@ -16,6 +16,7 @@ from restling_server.users.models import (
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidPasswordResetTokenError,
+    LoginResult,
     PasswordRecoveryState,
     commit_password_reset_token_after_delivery,
     issue_password_reset_token,
@@ -215,7 +216,10 @@ def test_prepare_password_recovery_preserves_existing_credentials(
         access_token_expiry_minutes=15,
         refresh_session_expiry_days=7,
         max_active_sessions=2,
+        session_recovery_expiry_minutes=5,
     )
+
+    assert isinstance(login, LoginResult)
 
     state = prepare_recovery(db_session)
 
@@ -368,7 +372,10 @@ def test_password_recovery_preserves_active_sessions(
         access_token_expiry_minutes=15,
         refresh_session_expiry_days=7,
         max_active_sessions=2,
+        session_recovery_expiry_minutes=5,
     )
+
+    assert isinstance(login, LoginResult)
 
     state = prepare_recovery(db_session)
 

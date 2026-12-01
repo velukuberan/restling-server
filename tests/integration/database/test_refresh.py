@@ -18,6 +18,7 @@ from restling_server.users.models import (
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    LoginResult,
     login_user,
     refresh_session,
 )
@@ -53,7 +54,10 @@ def test_refresh_rotates_credentials(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         with Session(test_engine) as session:
             refreshed = refresh_session(
@@ -139,7 +143,10 @@ def test_refresh_replay_revokes_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         with Session(test_engine) as session:
             rotated = refresh_session(
@@ -213,7 +220,10 @@ def test_concurrent_refresh_detects_replay(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         barrier = Barrier(3)
 
@@ -298,7 +308,10 @@ def test_refresh_rejects_inactive_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         with Session(test_engine) as session:
             stored = session.get(LoginSession, original.session_id)
@@ -400,7 +413,10 @@ def test_refresh_rolls_back_when_access_token_insert_fails(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         def reject_access_token_insert(
             _mapper: Mapper[AccessToken],
@@ -515,7 +531,10 @@ def test_refresh_rejects_ineligible_account(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         # Change account eligibility after the original login.
         with Session(test_engine) as session:

@@ -70,14 +70,19 @@ def login(
     password: str = PASSWORD,
 ) -> LoginResult:
     """Authenticate using the real login service."""
-    return login_user(
+    result = login_user(
         session,
         email=email,
         password=password,
         access_token_expiry_minutes=15,
         refresh_session_expiry_days=7,
         max_active_sessions=2,
+        session_recovery_expiry_minutes=5,
     )
+
+    assert isinstance(result, LoginResult)
+
+    return result
 
 
 def test_password_change_revokes_all_sessions_and_credentials(

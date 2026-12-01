@@ -13,6 +13,7 @@ from restling_server.users.models import AccessToken, AuditLog, LoginSession, Us
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    LoginResult,
     OneTimeToken,
     UserRestorationNotAllowedError,
     authenticate_access_token,
@@ -374,7 +375,10 @@ def test_restored_user_can_create_new_login_session(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+        assert isinstance(result, LoginResult)
 
     with Session(test_engine) as session:
         authenticated_user = authenticate_access_token(

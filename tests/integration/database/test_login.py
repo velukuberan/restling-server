@@ -3,18 +3,23 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
-from uuid import UUID
 
 import pytest
 from sqlalchemy import Connection, Engine, delete, event, select
 from sqlalchemy.orm import Mapper, Session
 from uuid6 import uuid7
 
-from restling_server.users.models import AccessToken, LoginSession, User
+from restling_server.users.models import (
+    AccessToken,
+    LoginSession,
+    SessionRecoveryToken,
+    User,
+)
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
-    SessionLimitReachedError,
+    LoginResult,
+    SessionRecoveryResult,
     login_user,
 )
 from restling_server.users.tokens import hash_token
@@ -32,6 +37,7 @@ def test_login_rejects_unknown_user(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
 
 
@@ -64,10 +70,18 @@ def test_login_rejects_incorrect_password(
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
 
     finally:
         with test_engine.begin() as connection:
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
+            )
             connection.execute(delete(User).where(User.normalized_email == email))
 
 
@@ -111,10 +125,18 @@ def test_login_rejects_ineligible_account(
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
 
     finally:
         with test_engine.begin() as connection:
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
+            )
             connection.execute(delete(User).where(User.normalized_email == email))
 
 
@@ -147,10 +169,18 @@ def test_login_rejects_pending_account(
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
 
     finally:
         with test_engine.begin() as connection:
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
+            )
             connection.execute(delete(User).where(User.normalized_email == email))
 
 
@@ -183,7 +213,10 @@ def test_valid_credentials_create_session_and_tokens(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(result, LoginResult)
 
         assert result.access_token != result.refresh_token
 
@@ -203,6 +236,14 @@ def test_valid_credentials_create_session_and_tokens(
             assert access_token is not None
             assert access_token.token_hash == hash_token(result.access_token)
             assert access_token.expires_at == (result.access_token_expires_at)
+            assert (
+                session.scalar(
+                    select(SessionRecoveryToken).where(
+                        SessionRecoveryToken.user_id == user_id
+                    )
+                )
+                is None
+            )
 
     finally:
         with test_engine.begin() as connection:
@@ -217,10 +258,17 @@ def test_valid_credentials_create_session_and_tokens(
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
+            )
             connection.execute(delete(User).where(User.normalized_email == email))
 
 
-def test_login_rejects_when_session_limit_reached(
+def test_login_issues_recovery_when_session_limit_reached(
     test_engine: Engine,
 ) -> None:
     """A third login cannot replace two existing active sessions."""
@@ -241,7 +289,7 @@ def test_login_rejects_when_session_limit_reached(
             session.commit()
             user_id = user.id
 
-        session_ids: list[UUID] = []
+        logins: list[LoginResult] = []
 
         for _ in range(2):
             with Session(test_engine) as session:
@@ -252,30 +300,72 @@ def test_login_rejects_when_session_limit_reached(
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
-                session_ids.append(result.session_id)
 
-        assert session_ids[0] != session_ids[1]
+                assert isinstance(result, LoginResult)
+                logins.append(result)
 
+        assert logins[0].session_id != logins[1].session_id
+
+        before = datetime.now(UTC)
         with Session(test_engine) as session:
-            with pytest.raises(SessionLimitReachedError):
-                login_user(
-                    session,
-                    email=email,
-                    password=password,
-                    access_token_expiry_minutes=15,
-                    refresh_session_expiry_days=7,
-                    max_active_sessions=2,
-                )
+            recovery = login_user(
+                session,
+                email=email,
+                password=password,
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=2,
+                session_recovery_expiry_minutes=7,
+            )
+        after = datetime.now(UTC)
+
+        assert isinstance(recovery, SessionRecoveryResult)
+        assert recovery.token
+        assert recovery.expires_in == 420
+        assert recovery.token not in repr(recovery)
 
         with Session(test_engine) as session:
             stored_sessions = session.scalars(
                 select(LoginSession).where(LoginSession.user_id == user_id)
             ).all()
-
             assert len(stored_sessions) == 2
-            assert {item.id for item in stored_sessions} == set(session_ids)
-            assert all(item.revoked_at is None for item in stored_sessions)
+            by_id = {item.id: item for item in stored_sessions}
+            assert set(by_id) == {item.session_id for item in logins}
+
+            for login in logins:
+                stored = by_id[login.session_id]
+                assert stored.revoked_at is None
+                assert stored.revocation_reason is None
+                assert stored.refresh_token_hash == hash_token(login.refresh_token)
+                assert stored.expires_at == login.session_expires_at
+
+            access_tokens = session.scalars(
+                select(AccessToken).where(AccessToken.session_id.in_(list(by_id)))
+            ).all()
+            assert len(access_tokens) == 2
+            assert {item.token_hash for item in access_tokens} == {
+                hash_token(login.access_token) for login in logins
+            }
+            assert all(
+                recovery.token not in (login.access_token, login.refresh_token)
+                for login in logins
+            )
+
+            tokens = session.scalars(
+                select(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id == user_id
+                )
+            ).all()
+            assert len(tokens) == 1
+            token = tokens[0]
+            assert token.token_hash == hash_token(recovery.token)
+            assert token.token_hash != recovery.token
+            assert before <= token.created_at <= after
+            assert token.expires_at == token.created_at + timedelta(minutes=7)
+            assert token.consumed_at is None
+            assert token.revoked_at is None
 
     finally:
         with test_engine.begin() as connection:
@@ -283,6 +373,13 @@ def test_login_rejects_when_session_limit_reached(
 
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
             )
             connection.execute(delete(User).where(User.normalized_email == email))
 
@@ -318,7 +415,10 @@ def test_login_ignores_inactive_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=1,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(first, LoginResult)
 
         with Session(test_engine) as session:
             stored = session.get(LoginSession, first.session_id)
@@ -346,7 +446,10 @@ def test_login_ignores_inactive_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=1,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(second, LoginResult)
 
         assert second.session_id != first.session_id
 
@@ -363,6 +466,13 @@ def test_login_ignores_inactive_sessions(
 
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
             )
             connection.execute(delete(User).where(User.normalized_email == email))
 
@@ -390,24 +500,19 @@ def test_concurrent_logins_respect_session_limit(
 
         barrier = Barrier(3)
 
-        def attempt_login() -> bool:
+        def attempt_login() -> LoginResult | SessionRecoveryResult:
             # Each thread owns its own SQLAlchemy session.
             with Session(test_engine) as session:
                 barrier.wait(timeout=10)
-
-                try:
-                    login_user(
-                        session,
-                        email=email,
-                        password=password,
-                        access_token_expiry_minutes=15,
-                        refresh_session_expiry_days=7,
-                        max_active_sessions=1,
-                    )
-                except SessionLimitReachedError:
-                    return False
-
-                return True
+                return login_user(
+                    session,
+                    email=email,
+                    password=password,
+                    access_token_expiry_minutes=15,
+                    refresh_session_expiry_days=7,
+                    max_active_sessions=1,
+                    session_recovery_expiry_minutes=5,
+                )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(attempt_login) for _ in range(2)]
@@ -415,10 +520,14 @@ def test_concurrent_logins_respect_session_limit(
             # Release both workers at approximately the same time.
             barrier.wait(timeout=10)
 
-            results = [future.result() for future in futures]
+            results = [future.result(timeout=15) for future in futures]
 
-        assert results.count(True) == 1
-        assert results.count(False) == 1
+        logins = [result for result in results if isinstance(result, LoginResult)]
+        recoveries = [
+            result for result in results if isinstance(result, SessionRecoveryResult)
+        ]
+        assert len(logins) == 1
+        assert len(recoveries) == 1
 
         with Session(test_engine) as session:
             stored_sessions = session.scalars(
@@ -427,6 +536,23 @@ def test_concurrent_logins_respect_session_limit(
 
             assert len(stored_sessions) == 1
             assert stored_sessions[0].revoked_at is None
+            assert stored_sessions[0].id == logins[0].session_id
+            access_tokens = session.scalars(
+                select(AccessToken).where(
+                    AccessToken.session_id == logins[0].session_id
+                )
+            ).all()
+            assert len(access_tokens) == 1
+            assert access_tokens[0].token_hash == hash_token(logins[0].access_token)
+            tokens = session.scalars(
+                select(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id == user_id
+                )
+            ).all()
+            assert len(tokens) == 1
+            assert tokens[0].token_hash == hash_token(recoveries[0].token)
+            assert tokens[0].consumed_at is None
+            assert tokens[0].revoked_at is None
 
     finally:
         with test_engine.begin() as connection:
@@ -434,6 +560,13 @@ def test_concurrent_logins_respect_session_limit(
 
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
             )
             connection.execute(delete(User).where(User.normalized_email == email))
 
@@ -485,6 +618,7 @@ def test_login_rolls_back_when_access_token_insert_fails(
                         access_token_expiry_minutes=15,
                         refresh_session_expiry_days=7,
                         max_active_sessions=2,
+                        session_recovery_expiry_minutes=5,
                     )
         finally:
             event.remove(
@@ -506,6 +640,13 @@ def test_login_rolls_back_when_access_token_insert_fails(
 
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
             )
             connection.execute(delete(User).where(User.normalized_email == email))
 
@@ -540,7 +681,10 @@ def test_login_normalizes_internationalized_email(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(result, LoginResult)
 
         assert result.session_id is not None
 
@@ -550,6 +694,13 @@ def test_login_normalizes_internationalized_email(
 
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(
+                        select(User.id).where(User.normalized_email == email)
+                    )
+                )
             )
             connection.execute(delete(User).where(User.normalized_email == email))
 
@@ -580,4 +731,192 @@ def test_login_rejects_malformed_email(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+
+@pytest.mark.parametrize(
+    "rejection", ["incorrect_password", "suspended", "forced_reset"]
+)
+def test_ineligible_login_at_session_limit_does_not_issue_recovery(
+    test_engine: Engine,
+    rejection: str,
+) -> None:
+    """Only eligible accounts with correct credentials may obtain recovery."""
+    email = f"recovery-rejected-{uuid7().hex}@example.com"
+    password = "A secure recovery rejection passphrase #8472"
+
+    try:
+        with Session(test_engine) as session:
+            user = User(
+                email=email,
+                normalized_email=email,
+                display_name="Recovery Rejection User",
+                status="active",
+                system_role="user",
+                password_hash=hash_password(password),
+            )
+            session.add(user)
+            session.commit()
+            user_id = user.id
+
+        with Session(test_engine) as session:
+            original = login_user(
+                session,
+                email=email,
+                password=password,
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=1,
+                session_recovery_expiry_minutes=5,
+            )
+            assert isinstance(original, LoginResult)
+
+        with Session(test_engine) as session:
+            user = session.get(User, user_id)
+            assert user is not None
+            if rejection == "suspended":
+                user.status = "suspended"
+            elif rejection == "forced_reset":
+                user.password_reset_required = True
+            session.commit()
+
+        with Session(test_engine) as session:
+            with pytest.raises(InvalidCredentialsError):
+                login_user(
+                    session,
+                    email=email,
+                    password=(
+                        "An incorrect passphrase #9382"
+                        if rejection == "incorrect_password"
+                        else password
+                    ),
+                    access_token_expiry_minutes=15,
+                    refresh_session_expiry_days=7,
+                    max_active_sessions=1,
+                    session_recovery_expiry_minutes=5,
+                )
+
+        with Session(test_engine) as session:
+            assert (
+                session.scalar(
+                    select(SessionRecoveryToken).where(
+                        SessionRecoveryToken.user_id == user_id
+                    )
+                )
+                is None
+            )
+            sessions = session.scalars(
+                select(LoginSession).where(LoginSession.user_id == user_id)
+            ).all()
+            assert len(sessions) == 1
+            assert sessions[0].id == original.session_id
+            assert sessions[0].revoked_at is None
+            assert sessions[0].refresh_token_hash == hash_token(original.refresh_token)
+
+    finally:
+        with test_engine.begin() as connection:
+            user_ids = select(User.id).where(User.normalized_email == email)
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(user_ids)
+                )
+            )
+            connection.execute(
+                delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(delete(User).where(User.normalized_email == email))
+
+
+def test_recovery_issuance_rolls_back_on_persistence_failure(
+    test_engine: Engine,
+) -> None:
+    """A failed recovery insert cannot change existing login credentials."""
+    email = f"recovery-rollback-{uuid7().hex}@example.com"
+    password = "A secure recovery rollback passphrase #8472"
+
+    def reject_recovery_insert(
+        _mapper: Mapper[SessionRecoveryToken],
+        _connection: Connection,
+        _target: SessionRecoveryToken,
+    ) -> None:
+        raise RuntimeError("Simulated recovery-token persistence failure")
+
+    try:
+        with Session(test_engine) as session:
+            user = User(
+                email=email,
+                normalized_email=email,
+                display_name="Recovery Rollback User",
+                status="active",
+                system_role="user",
+                password_hash=hash_password(password),
+            )
+            session.add(user)
+            session.commit()
+            user_id = user.id
+
+        with Session(test_engine) as session:
+            original = login_user(
+                session,
+                email=email,
+                password=password,
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=1,
+                session_recovery_expiry_minutes=5,
+            )
+            assert isinstance(original, LoginResult)
+
+        event.listen(SessionRecoveryToken, "after_insert", reject_recovery_insert)
+        try:
+            with Session(test_engine) as session:
+                with pytest.raises(
+                    RuntimeError, match="Simulated recovery-token persistence failure"
+                ):
+                    login_user(
+                        session,
+                        email=email,
+                        password=password,
+                        access_token_expiry_minutes=15,
+                        refresh_session_expiry_days=7,
+                        max_active_sessions=1,
+                        session_recovery_expiry_minutes=5,
+                    )
+        finally:
+            event.remove(SessionRecoveryToken, "after_insert", reject_recovery_insert)
+
+        with Session(test_engine) as session:
+            assert (
+                session.scalar(
+                    select(SessionRecoveryToken).where(
+                        SessionRecoveryToken.user_id == user_id
+                    )
+                )
+                is None
+            )
+            sessions = session.scalars(
+                select(LoginSession).where(LoginSession.user_id == user_id)
+            ).all()
+            assert len(sessions) == 1
+            assert sessions[0].id == original.session_id
+            assert sessions[0].revoked_at is None
+            assert sessions[0].refresh_token_hash == hash_token(original.refresh_token)
+            access_tokens = session.scalars(
+                select(AccessToken).where(AccessToken.session_id == original.session_id)
+            ).all()
+            assert len(access_tokens) == 1
+            assert access_tokens[0].token_hash == hash_token(original.access_token)
+
+    finally:
+        with test_engine.begin() as connection:
+            user_ids = select(User.id).where(User.normalized_email == email)
+            connection.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id.in_(user_ids)
+                )
+            )
+            connection.execute(
+                delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
+            )
+            connection.execute(delete(User).where(User.normalized_email == email))

@@ -36,6 +36,7 @@ from restling_server.users.password_recovery import (
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidPasswordResetTokenError,
+    LoginResult,
     issue_password_reset_token,
     login_user,
     reset_user_password,
@@ -713,7 +714,10 @@ def test_recovery_preserves_sessions_until_password_reset(
         access_token_expiry_minutes=15,
         refresh_session_expiry_days=7,
         max_active_sessions=2,
+        session_recovery_expiry_minutes=5,
     )
+
+    assert isinstance(login, LoginResult)
 
     request_recovery(db_session)
 
@@ -1561,7 +1565,10 @@ def test_concurrent_recovery_rejects_token_after_verified_email_change(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+        assert isinstance(login, LoginResult)
 
         verification_recorder = SMTPRecorder(session)
 
@@ -1810,7 +1817,10 @@ def test_concurrent_recovery_rejects_token_after_completed_password_reset(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+        assert isinstance(login, LoginResult)
 
     delivery_started = Event()
     allow_delivery_to_finish = Event()
@@ -1941,14 +1951,17 @@ def test_concurrent_recovery_rejects_token_after_completed_password_reset(
     # Confirm that the password established by the completed
     # reset remains valid.
     with session_factory() as session:
-        login_user(
+        result = login_user(
             session,
             email=EMAIL,
             password=new_password,
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+        assert isinstance(result, LoginResult)
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from restling_server.users.models import AccessToken, LoginSession, User
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    LoginResult,
     authenticate_access_token,
     login_user,
     refresh_session,
@@ -48,7 +49,10 @@ def test_valid_access_token_authenticates_user(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         with Session(test_engine) as session:
             authenticated_user = authenticate_access_token(
@@ -122,7 +126,10 @@ def test_expired_access_token_is_rejected(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         # Expire only the access token, not its parent session.
         with Session(test_engine) as session:
@@ -198,7 +205,10 @@ def test_access_token_rejects_inactive_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         with Session(test_engine) as session:
             stored = session.get(LoginSession, login_result.session_id)
@@ -274,7 +284,10 @@ def test_access_token_rejects_ineligible_account(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         # Change account eligibility after issuing the access token.
         with Session(test_engine) as session:
@@ -341,7 +354,10 @@ def test_refresh_replay_invalidates_all_session_access_tokens(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         with Session(test_engine) as session:
             rotated = refresh_session(

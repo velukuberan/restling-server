@@ -103,8 +103,8 @@ from restling_server.users.service import (
     PasswordResetNotAllowedError,
     PasswordUnchangedError,
     ProfileUpdateNotAllowedError,
-    SessionLimitReachedError,
     SessionNotFoundError,
+    SessionRecoveryResult,
     UserAlreadyExistsError,
     UserCreationNotAllowedError,
     UserDetailNotAllowedError,
@@ -581,7 +581,7 @@ def login(
     request: Request,
     response: Response,
 ) -> LoginResponse | JSONResponse:
-    """Authenticate a user and issue session credentials."""
+    """Authenticate a user and issue login or recovery credentials."""
     settings = cast(Settings, request.app.state.settings)
 
     try:
@@ -592,6 +592,7 @@ def login(
             access_token_expiry_minutes=(settings.access_token_expiry_minutes),
             refresh_session_expiry_days=(settings.refresh_session_expiry_days),
             max_active_sessions=settings.max_active_sessions,
+            session_recovery_expiry_minutes=(settings.session_recovery_expiry_minutes),
         )
 
     except InvalidCredentialsError:
@@ -606,16 +607,18 @@ def login(
             headers={"Cache-Control": "no-store"},
         )
 
-    except SessionLimitReachedError:
-        # Restricted session-recovery credentials will be
-        # integrated when the recovery use case is implemented.
+    if isinstance(result, SessionRecoveryResult):
         return JSONResponse(
             status_code=409,
             content={
                 "error": {
                     "code": "SESSION_LIMIT_REACHED",
                     "message": "Maximum active sessions reached.",
-                }
+                },
+                "recovery": {
+                    "token": result.token,
+                    "expires_in": result.expires_in,
+                },
             },
             headers={"Cache-Control": "no-store"},
         )

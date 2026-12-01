@@ -1,6 +1,6 @@
 """Application operations for user management."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from ipaddress import IPv6Address, ip_address
@@ -31,6 +31,7 @@ from restling_server.users.models import (
     OneTimeToken,
     PasswordResetAttempt,
     RefreshTokenHistory,
+    SessionRecoveryToken,
     User,
 )
 from restling_server.users.password_reset_links import build_password_reset_url
@@ -105,10 +106,6 @@ class SessionNotFoundError(InvalidCredentialsError):
     """The requested session does not belong to the user or does not exist."""
 
 
-class SessionLimitReachedError(Exception):
-    """The account has reached its active-session limit."""
-
-
 class AdministratorSessionAccessNotAllowedError(Exception):
     """The actor cannot manage another user's sessions."""
 
@@ -178,6 +175,14 @@ class LoginResult:
     refresh_token: str
     access_token_expires_at: datetime
     session_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class SessionRecoveryResult:
+    """Restricted credential issued when the session limit is reached."""
+
+    token: str = field(repr=False)
+    expires_in: int
 
 
 @dataclass(frozen=True)
@@ -2167,6 +2172,32 @@ def _create_login_session(
     )
 
 
+def _create_session_recovery_token(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+    expiry_minutes: int,
+) -> SessionRecoveryResult:
+    """Issue a restricted credential within an existing transaction."""
+    raw_token = generate_token()
+
+    recovery_token = SessionRecoveryToken(
+        user_id=user_id,
+        token_hash=hash_token(raw_token),
+        created_at=now,
+        expires_at=now + timedelta(minutes=expiry_minutes),
+    )
+
+    session.add(recovery_token)
+    session.flush()
+
+    return SessionRecoveryResult(
+        token=raw_token,
+        expires_in=expiry_minutes * 60,
+    )
+
+
 def login_user(
     session: Session,
     *,
@@ -2175,12 +2206,14 @@ def login_user(
     access_token_expiry_minutes: int,
     refresh_session_expiry_days: int,
     max_active_sessions: int,
-) -> LoginResult:
-    """Authenticate a user and create an opaque-token login session."""
+    session_recovery_expiry_minutes: int,
+) -> LoginResult | SessionRecoveryResult:
+    """Authenticate a user and issue login or recovery credentials."""
     if (
         access_token_expiry_minutes < 1
         or refresh_session_expiry_days < 1
         or max_active_sessions < 1
+        or session_recovery_expiry_minutes < 1
     ):
         raise ValueError("Authentication settings must be positive.")
 
@@ -2225,16 +2258,23 @@ def login_user(
         if active_session_count is None:
             active_session_count = 0
 
-        if active_session_count >= max_active_sessions:
-            raise SessionLimitReachedError("Maximum active sessions reached.")
+        result: LoginResult | SessionRecoveryResult
 
-        result = _create_login_session(
-            session,
-            user_id=user.id,
-            now=now,
-            access_token_expiry_minutes=access_token_expiry_minutes,
-            refresh_session_expiry_days=refresh_session_expiry_days,
-        )
+        if active_session_count >= max_active_sessions:
+            result = _create_session_recovery_token(
+                session,
+                user_id=user.id,
+                now=now,
+                expiry_minutes=session_recovery_expiry_minutes,
+            )
+        else:
+            result = _create_login_session(
+                session,
+                user_id=user.id,
+                now=now,
+                access_token_expiry_minutes=access_token_expiry_minutes,
+                refresh_session_expiry_days=refresh_session_expiry_days,
+            )
 
     return result
 
