@@ -257,6 +257,14 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(min_length=1, repr=False)
 
 
+class CompleteSessionRecoveryRequest(BaseModel):
+    """Select an active session to replace during recovery."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revoke_session_id: UUID
+
+
 class SessionRecoverySessionDetail(BaseModel):
     """Safe metadata for a session available for recovery."""
 

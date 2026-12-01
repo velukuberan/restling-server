@@ -110,6 +110,14 @@ class SessionNotFoundError(InvalidCredentialsError):
     """The requested session does not belong to the user or does not exist."""
 
 
+class SessionNotActiveError(Exception):
+    """The selected login session is no longer active."""
+
+
+class SessionLimitReachedError(Exception):
+    """A replacement session would exceed the active-session limit."""
+
+
 class AdministratorSessionAccessNotAllowedError(Exception):
     """The actor cannot manage another user's sessions."""
 
@@ -2611,6 +2619,142 @@ def list_session_recovery_sessions(
         )
 
     return results
+
+
+def complete_session_recovery(
+    session: Session,
+    *,
+    recovery_token: str,
+    target_session_id: UUID,
+    access_token_expiry_minutes: int,
+    refresh_session_expiry_days: int,
+    max_active_sessions: int,
+) -> LoginResult:
+    """Atomically replace an active session using a recovery credential."""
+    if (
+        access_token_expiry_minutes < 1
+        or refresh_session_expiry_days < 1
+        or max_active_sessions < 1
+    ):
+        raise ValueError("Authentication settings must be positive.")
+
+    token_digest = hash_token(recovery_token)
+
+    with session.begin():
+        # Identify the account associated with the recovery credential.
+        user_id = session.scalar(
+            select(SessionRecoveryToken.user_id).where(
+                SessionRecoveryToken.token_hash == token_digest,
+            )
+        )
+
+        if user_id is None:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Serialize account-level authentication operations.
+        user = session.scalar(select(User).where(User.id == user_id).with_for_update())
+
+        if user is None or user.status != "active" or user.password_reset_required:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Re-read the credential after acquiring the user lock.
+        stored_token = session.scalar(
+            select(SessionRecoveryToken)
+            .where(
+                SessionRecoveryToken.user_id == user.id,
+                SessionRecoveryToken.token_hash == token_digest,
+            )
+            .with_for_update()
+        )
+
+        now = datetime.now(UTC)
+
+        if (
+            stored_token is None
+            or stored_token.expires_at <= now
+            or stored_token.consumed_at is not None
+            or stored_token.revoked_at is not None
+        ):
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Lock only the selected session belonging to this account.
+        target_session = session.scalar(
+            select(LoginSession)
+            .where(
+                LoginSession.id == target_session_id,
+                LoginSession.user_id == user.id,
+            )
+            .with_for_update()
+        )
+
+        # The credential may have expired while waiting for the session lock.
+        now = datetime.now(UTC)
+
+        if stored_token.expires_at <= now:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        if target_session is None:
+            raise SessionNotFoundError("Session not found.")
+
+        if target_session.revoked_at is not None or target_session.expires_at <= now:
+            raise SessionNotActiveError("Selected session is no longer active.")
+
+        # Ensure replacement remains within the current session limit.
+        active_session_count = session.scalar(
+            select(func.count(LoginSession.id)).where(
+                LoginSession.user_id == user.id,
+                LoginSession.revoked_at.is_(None),
+                LoginSession.expires_at > now,
+            )
+        )
+
+        if active_session_count is None:
+            active_session_count = 0
+
+        if active_session_count > max_active_sessions:
+            raise SessionLimitReachedError("Maximum active sessions reached.")
+
+        # Revoke the selected session before creating its replacement.
+        target_session.refresh_token_hash = None
+        target_session.revoked_at = now
+        target_session.revocation_reason = "session_recovery"
+
+        session.flush()
+
+        result = _create_login_session(
+            session,
+            user_id=user.id,
+            now=now,
+            access_token_expiry_minutes=access_token_expiry_minutes,
+            refresh_session_expiry_days=refresh_session_expiry_days,
+        )
+
+        # Consume the credential only within the successful transaction.
+        stored_token.consumed_at = now
+
+        session.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                action="user.session.recovered",
+                event_metadata={
+                    "revoked_session_id": str(target_session.id),
+                    "replacement_session_id": str(result.session_id),
+                },
+            )
+        )
+
+        session.flush()
+
+    return result
 
 
 def _query_session_history(

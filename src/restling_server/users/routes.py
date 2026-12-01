@@ -54,6 +54,7 @@ from restling_server.users.schemas import (
     AdministratorPasswordResetData,
     AdministratorPasswordResetResponse,
     ChangePasswordRequest,
+    CompleteSessionRecoveryRequest,
     CorrectPendingEmailRequest,
     CreateUserRequest,
     CreateUserResponse,
@@ -106,6 +107,8 @@ from restling_server.users.service import (
     PasswordResetNotAllowedError,
     PasswordUnchangedError,
     ProfileUpdateNotAllowedError,
+    SessionLimitReachedError,
+    SessionNotActiveError,
     SessionNotFoundError,
     SessionRecoveryResult,
     UserAlreadyExistsError,
@@ -120,6 +123,7 @@ from restling_server.users.service import (
     cancel_email_change,
     change_user_email_as_administrator,
     change_user_password,
+    complete_session_recovery,
     correct_pending_user_email,
     create_user,
     get_user_detail,
@@ -707,6 +711,91 @@ def get_session_recovery_sessions(
             )
             for item in results
         ],
+    )
+
+
+@router.post(
+    "/session-recovery/complete",
+    response_model=LoginResponse,
+    status_code=200,
+)
+def complete_recovery(
+    payload: CompleteSessionRecoveryRequest,
+    credentials: SessionRecoveryCredentials,
+    session: DbSession,
+    request: Request,
+    response: Response,
+) -> LoginResponse | JSONResponse:
+    """Replace an active session using a restricted recovery credential."""
+    if credentials is None:
+        return unauthorized_session_recovery_response()
+
+    settings = cast(Settings, request.app.state.settings)
+
+    try:
+        result = complete_session_recovery(
+            session,
+            recovery_token=credentials.credentials,
+            target_session_id=payload.revoke_session_id,
+            access_token_expiry_minutes=(settings.access_token_expiry_minutes),
+            refresh_session_expiry_days=(settings.refresh_session_expiry_days),
+            max_active_sessions=settings.max_active_sessions,
+        )
+
+    except InvalidSessionRecoveryTokenError:
+        return unauthorized_session_recovery_response()
+
+    except SessionNotFoundError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "SESSION_NOT_FOUND",
+                    "message": "Session not found.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except SessionNotActiveError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "SESSION_NOT_ACTIVE",
+                    "message": "Selected session is no longer active.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except SessionLimitReachedError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "SESSION_LIMIT_REACHED",
+                    "message": "Maximum active sessions reached.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    expires_in = int(
+        (result.access_token_expires_at - datetime.now(UTC)).total_seconds()
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return LoginResponse(
+        data=LoginTokenData(
+            access_token=result.access_token,
+            refresh_token=result.refresh_token,
+            token_type="Bearer",
+            expires_in=max(0, expires_in),
+            refresh_expires_at=result.session_expires_at,
+            session_id=result.session_id,
+        )
     )
 
 
