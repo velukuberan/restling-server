@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from ipaddress import IPv6Address, ip_address
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from email_validator import EmailNotValidError, validate_email
@@ -96,6 +96,10 @@ class InvalidActivationTokenError(Exception):
 
 class InvalidCredentialsError(Exception):
     """The supplied login credentials are invalid."""
+
+
+class InvalidSessionRecoveryTokenError(Exception):
+    """The session-recovery credential is invalid or no longer usable."""
 
 
 class InvalidCurrentPasswordError(Exception):
@@ -2541,6 +2545,72 @@ def list_user_sessions(
         )
         for item in active_sessions
     ]
+
+
+def list_session_recovery_sessions(
+    session: Session,
+    *,
+    recovery_token: str,
+) -> list[SessionSummary]:
+    """List active sessions authorized by a restricted recovery credential."""
+    token_digest = hash_token(recovery_token)
+    now = datetime.now(UTC)
+
+    rows = session.execute(
+        select(SessionRecoveryToken.id, LoginSession)
+        .select_from(SessionRecoveryToken)
+        .join(
+            User,
+            User.id == SessionRecoveryToken.user_id,
+        )
+        .outerjoin(
+            LoginSession,
+            and_(
+                LoginSession.user_id == SessionRecoveryToken.user_id,
+                LoginSession.revoked_at.is_(None),
+                LoginSession.expires_at > now,
+            ),
+        )
+        .where(
+            SessionRecoveryToken.token_hash == token_digest,
+            SessionRecoveryToken.expires_at > now,
+            SessionRecoveryToken.consumed_at.is_(None),
+            SessionRecoveryToken.revoked_at.is_(None),
+            User.status == "active",
+            User.password_reset_required.is_(False),
+        )
+        .order_by(
+            LoginSession.created_at.desc(),
+            LoginSession.id,
+        )
+    ).all()
+
+    if not rows:
+        raise InvalidSessionRecoveryTokenError("Invalid session recovery credential.")
+
+    results: list[SessionSummary] = []
+
+    for _, login_session in rows:
+        # An outer join may return no associated login session.
+        item = cast(LoginSession | None, login_session)
+
+        if item is None:
+            continue
+
+        results.append(
+            SessionSummary(
+                session_id=item.id,
+                created_at=item.created_at,
+                expires_at=item.expires_at,
+                last_used_at=item.last_used_at,
+                login_ip=item.login_ip,
+                last_seen_ip=item.last_seen_ip,
+                machine_name=item.machine_name,
+                is_current=False,
+            )
+        )
+
+    return results
 
 
 def _query_session_history(

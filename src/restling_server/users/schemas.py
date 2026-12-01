@@ -257,6 +257,25 @@ class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(min_length=1, repr=False)
 
 
+class SessionRecoverySessionDetail(BaseModel):
+    """Safe metadata for a session available for recovery."""
+
+    session_id: UUID
+    created_at: datetime
+    expires_at: datetime
+    last_used_at: datetime | None
+    login_ip: str | None
+    last_seen_ip: str | None
+    machine_name: str | None
+    is_current: bool
+
+
+class SessionRecoverySessionsResponse(BaseModel):
+    """Active sessions available for session recovery."""
+
+    data: list[SessionRecoverySessionDetail]
+
+
 class UserSessionDetail(BaseModel):
     """Safe metadata for a current or historical session."""
 

@@ -72,6 +72,8 @@ from restling_server.users.schemas import (
     RestoreUserRequest,
     RevokeOtherSessionsData,
     RevokeOtherSessionsResponse,
+    SessionRecoverySessionDetail,
+    SessionRecoverySessionsResponse,
     UpdateUserProfileRequest,
     UserDetail,
     UserDetailResponse,
@@ -96,6 +98,7 @@ from restling_server.users.service import (
     InvalidCurrentPasswordError,
     InvalidEmailChangeTokenError,
     InvalidPasswordResetTokenError,
+    InvalidSessionRecoveryTokenError,
     InvitationNotAllowedError,
     InvitationRevocationAccessDeniedError,
     InvitationRevocationNotAllowedError,
@@ -122,6 +125,7 @@ from restling_server.users.service import (
     get_user_detail,
     issue_administrator_password_reset,
     list_administrator_user_sessions,
+    list_session_recovery_sessions,
     list_user_session_history,
     list_users,
     login_user,
@@ -150,6 +154,34 @@ LogoutCredentials = Annotated[
     HTTPAuthorizationCredentials | None,
     Depends(logout_bearer_scheme),
 ]
+
+recovery_bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="SessionRecoveryBearer",
+    description="Restricted session-recovery credential.",
+)
+
+SessionRecoveryCredentials = Annotated[
+    HTTPAuthorizationCredentials | None,
+    Depends(recovery_bearer_scheme),
+]
+
+
+def unauthorized_session_recovery_response() -> JSONResponse:
+    """Return a generic response for invalid recovery credentials."""
+    return JSONResponse(
+        status_code=401,
+        content={
+            "error": {
+                "code": "INVALID_RECOVERY_TOKEN",
+                "message": "Invalid session recovery credential.",
+            }
+        },
+        headers={
+            "Cache-Control": "no-store",
+            "WWW-Authenticate": "Bearer",
+        },
+    )
 
 
 @router.post(
@@ -634,6 +666,47 @@ def login(
             refresh_expires_at=result.session_expires_at,
             session_id=result.session_id,
         )
+    )
+
+
+@router.get(
+    "/session-recovery/sessions",
+    response_model=SessionRecoverySessionsResponse,
+    status_code=200,
+)
+def get_session_recovery_sessions(
+    credentials: SessionRecoveryCredentials,
+    session: DbSession,
+    response: Response,
+) -> SessionRecoverySessionsResponse | JSONResponse:
+    """List active sessions using a restricted recovery credential."""
+    if credentials is None:
+        return unauthorized_session_recovery_response()
+
+    try:
+        results = list_session_recovery_sessions(
+            session,
+            recovery_token=credentials.credentials,
+        )
+    except InvalidSessionRecoveryTokenError:
+        return unauthorized_session_recovery_response()
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return SessionRecoverySessionsResponse(
+        data=[
+            SessionRecoverySessionDetail(
+                session_id=item.session_id,
+                created_at=item.created_at,
+                expires_at=item.expires_at,
+                last_used_at=item.last_used_at,
+                login_ip=item.login_ip,
+                last_seen_ip=item.last_seen_ip,
+                machine_name=item.machine_name,
+                is_current=item.is_current,
+            )
+            for item in results
+        ],
     )
 
 
