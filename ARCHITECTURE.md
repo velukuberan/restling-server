@@ -179,6 +179,48 @@ Identity verification, authentication tokens/sessions, account recovery, and exa
 
 **Authoritative subsystem design:** [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md). Its role definitions, ownership boundaries, and outstanding decisions should not be duplicated in this top-level architecture.
 
+### Account deletion and resource ownership
+
+Permanent account deletion is an administrator-only operation.
+The users feature owns account deletion, authentication
+invalidation, and the last-active-administrator safeguard.
+
+The deletion operation must:
+
+- Serialize relevant administrator lifecycle operations.
+- Revalidate authentication after acquiring the required locks.
+- Preserve at least one active system administrator.
+- Atomically remove the account and its dependent
+  authentication records.
+- Preserve historical security audit records.
+
+The current implementation covers resources owned by the
+users feature only.
+
+When additional resource-owning features are introduced,
+their implementation must extend the account deletion
+safeguards to address ownership, retention, and referential
+integrity requirements.
+
+An account must not be permanently deleted until all
+implemented resource-owning features have confirmed that
+deletion is permitted.
+
+Cross-feature deletion checks must use explicit application-level
+operations exposed by the responsible features. The users
+feature must not directly access another feature's private
+persistence implementation.
+
+Resource ownership transfer, retention, and deletion behavior
+must be defined by the responsible feature. Account deletion
+must not implicitly cascade into projects, collections,
+environments, or other independently owned resources.
+
+Do not introduce speculative deletion registries, event buses,
+provider interfaces, or dependencies on unimplemented features.
+Extend the deletion operation when concrete resource ownership
+requirements are introduced.
+
 ## 10. Projects, collections, and environments
 
 These are planned capability boundaries, **not yet finalized schemas**.

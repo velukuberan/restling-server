@@ -113,6 +113,7 @@ from restling_server.users.service import (
     SessionRecoveryResult,
     UserAlreadyExistsError,
     UserCreationNotAllowedError,
+    UserDeletionNotAllowedError,
     UserDetailNotAllowedError,
     UserListingNotAllowedError,
     UserNotFoundError,
@@ -126,6 +127,7 @@ from restling_server.users.service import (
     complete_session_recovery,
     correct_pending_user_email,
     create_user,
+    delete_user,
     get_user_detail,
     issue_administrator_password_reset,
     list_administrator_user_sessions,
@@ -1964,6 +1966,73 @@ def reset_user_password_as_administrator(
             reset_url=reset_url,
             expires_at=expires_at,
         )
+    )
+
+
+@users_router.delete(
+    "/{user_id}",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+)
+def delete_user_account(
+    user_id: UUID,
+    credentials: LogoutCredentials,
+    session: DbSession,
+) -> Response:
+    """Permanently delete a user account."""
+    if credentials is None:
+        return unauthorized_logout_response()
+
+    try:
+        delete_user(
+            session,
+            access_token=credentials.credentials,
+            user_id=user_id,
+        )
+
+    except InvalidCredentialsError:
+        return unauthorized_logout_response()
+
+    except UserDeletionNotAllowedError:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "code": "FORBIDDEN",
+                    "message": "Administrator privileges are required.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except UserNotFoundError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "USER_NOT_FOUND",
+                    "message": "User account not found.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except LastAdministratorError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "LAST_ADMINISTRATOR",
+                    "message": ("The last active administrator cannot be deleted."),
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return Response(
+        status_code=204,
+        headers={"Cache-Control": "no-store"},
     )
 
 

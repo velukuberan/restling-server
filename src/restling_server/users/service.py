@@ -146,6 +146,10 @@ class UserSuspensionNotAllowedError(Exception):
     """The actor or target account is not eligible for suspension."""
 
 
+class UserDeletionNotAllowedError(Exception):
+    """The actor cannot permanently delete user accounts."""
+
+
 class UserDetailNotAllowedError(Exception):
     """The actor cannot view another user's account details."""
 
@@ -3603,6 +3607,208 @@ def restore_user(
         )
 
         session.flush()
+
+
+def _audit_denied_user_deletion(
+    session: Session,
+    *,
+    actor_id: UUID,
+    user_id: UUID,
+    reason: Literal[
+        "forbidden",
+        "user_not_found",
+        "last_administrator",
+    ],
+) -> None:
+    """Persist a rejected account deletion in a separate transaction."""
+    with session.begin():
+        session.add(
+            AuditLog(
+                actor_user_id=actor_id,
+                target_user_id=user_id,
+                action="user.deletion.denied",
+                event_metadata={
+                    "reason": reason,
+                },
+            )
+        )
+
+
+def delete_user(
+    session: Session,
+    *,
+    access_token: str,
+    user_id: UUID,
+) -> None:
+    """Permanently delete an account and its dependent credentials."""
+    token_digest = hash_token(access_token)
+    authenticated_actor_id: UUID | None = None
+
+    try:
+        with session.begin():
+            # Serialize operations that change active administrator
+            # membership.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
+                {
+                    "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
+                    "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
+                },
+            )
+
+            actor_id = session.scalar(
+                select(LoginSession.user_id)
+                .join(
+                    AccessToken,
+                    AccessToken.session_id == LoginSession.id,
+                )
+                .where(AccessToken.token_hash == token_digest)
+            )
+
+            if actor_id is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            # Lock both accounts in a consistent order.
+            locked_users = session.scalars(
+                select(User)
+                .where(User.id.in_([actor_id, user_id]))
+                .order_by(User.id)
+                .with_for_update()
+            ).all()
+
+            users_by_id = {user.id: user for user in locked_users}
+
+            actor = users_by_id.get(actor_id)
+            target = users_by_id.get(user_id)
+
+            if actor is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            # Lock the administrator's login session before validating
+            # the credential, which may expire while waiting for the lock.
+            current_session_id = session.scalar(
+                select(LoginSession.id)
+                .join(
+                    AccessToken,
+                    AccessToken.session_id == LoginSession.id,
+                )
+                .where(
+                    LoginSession.user_id == actor.id,
+                    AccessToken.token_hash == token_digest,
+                )
+                .with_for_update(of=LoginSession)
+            )
+
+            if current_session_id is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            # Revalidate authentication after acquiring all required locks.
+            actor = authenticate_access_token(
+                session,
+                access_token=access_token,
+            )
+
+            authenticated_actor_id = actor.id
+
+            if actor.system_role != "administrator":
+                raise UserDeletionNotAllowedError(
+                    "Administrator privileges are required."
+                )
+
+            if target is None:
+                raise UserNotFoundError("User account not found.")
+
+            # Only active administrators count toward the invariant.
+            if target.system_role == "administrator" and target.status == "active":
+                active_administrator_count = session.scalar(
+                    select(func.count(User.id)).where(
+                        User.system_role == "administrator",
+                        User.status == "active",
+                    )
+                )
+
+                if (
+                    active_administrator_count is None
+                    or active_administrator_count <= 1
+                ):
+                    raise LastAdministratorError(
+                        "The last active administrator cannot be deleted."
+                    )
+
+            # Remove credentials and dependent records owned by the users
+            # feature. Existing session cascades remove access tokens and
+            # refresh-token history.
+            session.execute(
+                delete(OneTimeToken).where(
+                    OneTimeToken.user_id == user_id,
+                )
+            )
+
+            session.execute(
+                delete(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id == user_id,
+                )
+            )
+
+            session.execute(
+                delete(EmailChangeDeliveryAttempt).where(
+                    EmailChangeDeliveryAttempt.user_id == user_id,
+                )
+            )
+
+            session.execute(
+                delete(LoginSession).where(
+                    LoginSession.user_id == user_id,
+                )
+            )
+
+            # Audit history is independent of account persistence.
+            session.add(
+                AuditLog(
+                    actor_user_id=authenticated_actor_id,
+                    target_user_id=user_id,
+                    action="user.deleted",
+                )
+            )
+
+            session.delete(target)
+            session.flush()
+
+    except UserDeletionNotAllowedError:
+        assert authenticated_actor_id is not None
+
+        _audit_denied_user_deletion(
+            session,
+            actor_id=authenticated_actor_id,
+            user_id=user_id,
+            reason="forbidden",
+        )
+
+        raise
+
+    except UserNotFoundError:
+        assert authenticated_actor_id is not None
+
+        _audit_denied_user_deletion(
+            session,
+            actor_id=authenticated_actor_id,
+            user_id=user_id,
+            reason="user_not_found",
+        )
+
+        raise
+
+    except LastAdministratorError:
+        assert authenticated_actor_id is not None
+
+        _audit_denied_user_deletion(
+            session,
+            actor_id=authenticated_actor_id,
+            user_id=user_id,
+            reason="last_administrator",
+        )
+
+        raise
 
 
 def list_users(

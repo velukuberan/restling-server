@@ -325,6 +325,91 @@ execution.
 The CLI currently invites existing pending accounts;
 it does not create new users.
 
+## Account Deletion
+
+System administrators can permanently delete user accounts
+through the following authenticated API endpoint:
+
+`DELETE /api/v1/users/{user_id}`
+
+The request requires a valid administrator access token and
+does not require a request body.
+
+| HTTP status | Error code | Description |
+| --- | --- | --- |
+| `204` | — | Account permanently deleted |
+| `401` | `UNAUTHORIZED` | Missing, invalid, or expired authentication |
+| `403` | `FORBIDDEN` | Administrator privileges are required |
+| `404` | `USER_NOT_FOUND` | Target account does not exist |
+| `409` | `LAST_ADMINISTRATOR` | Deletion would remove the last active administrator |
+| `422` | `VALIDATION_ERROR` | Invalid request data |
+
+### Deletion safeguards
+
+- Pending, active, and suspended accounts can be deleted.
+- Account suspension is not a prerequisite for deletion.
+- Ordinary users cannot delete their own or other accounts.
+- Administrators can delete their own accounts only when
+  another active system administrator remains.
+- Concurrent lifecycle operations cannot remove the last
+  active system administrator.
+- Authentication is revalidated after acquiring the required
+  account and session locks.
+
+### Authentication data and audit retention
+
+Successful account deletion atomically removes:
+
+- The user account.
+- Login sessions and access tokens.
+- Refresh-token history.
+- Account activation, password-reset, and email-change tokens.
+- Session-recovery credentials.
+- Account-specific email-change delivery attempts.
+
+Historical security audit records and independent
+password-reset abuse-prevention records are preserved.
+
+Successful deletion records the `user.deleted` audit event
+within the deletion transaction.
+
+Authenticated deletion attempts denied because of insufficient
+privileges, an unknown target account, or last-administrator
+protection record a `user.deletion.denied` event.
+
+The denial reason is stored in audit metadata as one of:
+
+- `forbidden`
+- `user_not_found`
+- `last_administrator`
+
+Denied-operation audit records are persisted separately after
+the rejected deletion transaction has rolled back.
+
+Unauthenticated requests do not generate deletion-specific
+audit records. Audit persistence failures are not silently
+suppressed.
+
+### Account recreation
+
+A deleted email address can be used to create a new account.
+
+The recreated account receives a new user UUID and does not
+inherit the deleted account's password, sessions, credentials,
+or historical identity.
+
+Historical audit records retain the original account UUID.
+
+### Current scope
+
+Account deletion currently covers the users feature and its
+dependent authentication records.
+
+Future resource-ownning features must extend deletion safeguards
+to enforce their ownership, retention, and referential-integrity
+requirements before permanent account deletion is permitted.
+
+
 ## Documentation
 
 - [Architecture](ARCHITECTURE.md)
