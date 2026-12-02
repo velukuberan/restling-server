@@ -93,6 +93,8 @@ This includes:
 - `POST /api/v1/auth/activate`
 - `POST /api/v1/auth/refresh`
 - `POST /api/v1/auth/reset-password`
+- `GET /api/v1/auth/session-recovery/sessions`
+- `POST /api/v1/auth/session-recovery/complete`
 - Other authentication and session-management endpoints
   as they are introduced.
 
@@ -247,11 +249,59 @@ concurrent session limits, and credential retention:
 
 All settings must be positive integers.
 
-Login, token issuance, refresh, and authenticated session
-management are implemented.
+Login, token issuance, refresh, authenticated session
+management, and session-limit recovery are implemented.
 
-Session-recovery configuration is available, but recovery
-endpoints and scheduled credential cleanup are not yet implemented.
+#### Session-limit recovery
+
+When a user provides valid login credentials but has reached
+the configured active-session limit, the server returns
+`409 SESSION_LIMIT_REACHED` with a short-lived, restricted
+recovery credential.
+
+The recovery credential authorizes only the following endpoints:
+
+- `GET /api/v1/auth/session-recovery/sessions`
+- `POST /api/v1/auth/session-recovery/complete`
+
+The user can list their active sessions and select one to
+replace. Recovery completion atomically revokes the selected
+session, creates a replacement login session, and consumes
+the recovery credential.
+
+No additional password submission or login request is required.
+
+Recovery credentials:
+
+- Expire after five minutes by default.
+- Are stored only as cryptographic hashes.
+- Cannot authorize ordinary authenticated API operations.
+- Cannot be reused after successful recovery completion.
+- Are invalidated by applicable account and security
+  lifecycle operations.
+
+#### Recovery credential retention
+
+Consumed, revoked, and expired recovery credentials are
+retained for 30 days by default, configurable through
+`RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS`.
+
+Retention is calculated from:
+
+- `consumed_at` for consumed credentials.
+- `revoked_at` for revoked credentials.
+- `expires_at` for expired, unused, and unrevoked credentials.
+
+Usable credentials are not eligible for cleanup.
+
+Recovery credential cleanup is implemented as a bounded,
+transactional application operation with PostgreSQL row locking
+to support concurrent execution safely.
+
+Scheduled CLI cleanup orchestration is not yet implemented.
+
+Credential validity is enforced independently of cleanup
+execution.
 
 ### Security and operational safeguards
 
