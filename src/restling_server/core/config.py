@@ -102,6 +102,18 @@ class Settings(BaseSettings):
         validation_alias="RESTLING_MAX_ACTIVE_SESSIONS",
     )
 
+    session_recovery_expiry_minutes: int = Field(
+        default=5,
+        ge=1,
+        validation_alias="RESTLING_SESSION_RECOVERY_EXPIRY_MINUTES",
+    )
+
+    session_recovery_token_retention_days: int = Field(
+        default=30,
+        ge=1,
+        validation_alias="RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS",
+    )
+
     session_history_retention_days: int = Field(
         default=30,
         ge=1,

@@ -11,7 +11,11 @@ from restling_server.core.dependencies import get_db_session
 from restling_server.main import app
 from restling_server.users.models import User
 from restling_server.users.passwords import hash_password
-from restling_server.users.service import login_user, logout_session
+from restling_server.users.service import (
+    LoginResult,
+    login_user,
+    logout_session,
+)
 
 
 def test_get_my_profile_requires_valid_access_token(
@@ -48,7 +52,10 @@ def test_get_my_profile_requires_valid_access_token(
             access_token_expiry_minutes=15,
             refresh_session_expiry_days=7,
             max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
         )
+
+        assert isinstance(login, LoginResult)
 
     app.dependency_overrides[get_db_session] = override_db_session
 

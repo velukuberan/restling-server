@@ -12,6 +12,7 @@ from restling_server.users.models import LoginSession, User
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    LoginResult,
     authenticate_access_token,
     login_user,
     logout_session,
@@ -49,7 +50,10 @@ def test_logout_revokes_current_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         with Session(test_engine) as session:
             logout_session(
@@ -153,7 +157,10 @@ def test_repeated_logout_preserves_revocation(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_result, LoginResult)
 
         with Session(test_engine) as session:
             logout_session(
@@ -224,7 +231,10 @@ def test_concurrent_logout_and_refresh_revokes_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         barrier = Barrier(3)
 
@@ -324,7 +334,10 @@ def test_logout_rolls_back_when_session_update_fails(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(original, LoginResult)
 
         def reject_session_update(
             _mapper: Mapper[LoginSession],
@@ -427,7 +440,10 @@ def test_logout_does_not_revoke_other_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(first, LoginResult)
 
         with Session(test_engine) as session:
             second = login_user(
@@ -437,7 +453,10 @@ def test_logout_does_not_revoke_other_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(second, LoginResult)
 
         assert first.session_id != second.session_id
 

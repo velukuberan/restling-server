@@ -13,6 +13,7 @@ from restling_server.users.models import LoginSession, User
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
+    LoginResult,
     SessionNotFoundError,
     authenticate_access_token,
     list_user_session_history,
@@ -55,7 +56,10 @@ def test_list_user_sessions_returns_own_active_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(first, LoginResult)
 
         with Session(test_engine) as session:
             second = login_user(
@@ -65,7 +69,10 @@ def test_list_user_sessions_returns_own_active_sessions(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(second, LoginResult)
 
         with Session(test_engine) as session:
             results = list_user_sessions(
@@ -123,16 +130,21 @@ def test_list_user_sessions_excludes_other_users(
                 )
             session.commit()
 
-        def create_login(email: str):
+        def create_login(email: str) -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         first_a = create_login(email_a)
         second_a = create_login(email_a)
@@ -193,16 +205,21 @@ def test_list_user_sessions_excludes_inactive_sessions(
             session.add(user)
             session.commit()
 
-        def create_login():
+        def create_login() -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=3,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         active = create_login()
         revoked = create_login()
@@ -298,7 +315,10 @@ def test_revoke_user_session_revokes_owned_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(current, LoginResult)
 
         with Session(test_engine) as session:
             other = login_user(
@@ -308,7 +328,10 @@ def test_revoke_user_session_revokes_owned_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(other, LoginResult)
 
         with Session(test_engine) as session:
             revoke_user_session(
@@ -380,7 +403,10 @@ def test_revoke_user_session_rejects_other_users_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_a, LoginResult)
 
         with Session(test_engine) as session:
             login_b = login_user(
@@ -390,7 +416,10 @@ def test_revoke_user_session_rejects_other_users_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(login_b, LoginResult)
 
         # User A attempts to revoke User B's session.
         with Session(test_engine) as session:
@@ -460,7 +489,10 @@ def test_revoke_user_session_rejects_unknown_target(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(current, LoginResult)
 
         unknown_session_id = uuid7()
         assert unknown_session_id != current.session_id
@@ -528,7 +560,10 @@ def test_revoke_user_session_accepts_inactive_target(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(current, LoginResult)
 
         with Session(test_engine) as session:
             target_login = login_user(
@@ -538,7 +573,10 @@ def test_revoke_user_session_accepts_inactive_target(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(target_login, LoginResult)
 
         with Session(test_engine) as session:
             target = session.get(LoginSession, target_login.session_id)
@@ -616,16 +654,21 @@ def test_revoke_other_sessions_preserves_current_session(
             session.add(user)
             session.commit()
 
-        def create_login():
+        def create_login() -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=3,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current = create_login()
         second = create_login()
@@ -709,16 +752,21 @@ def test_revoke_other_sessions_does_not_affect_other_users(
                 )
             session.commit()
 
-        def create_login(email: str):
+        def create_login(email: str) -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current_a = create_login(email_a)
         other_a = create_login(email_a)
@@ -794,16 +842,21 @@ def test_revoke_other_sessions_rolls_back_on_failure(
             session.add(user)
             session.commit()
 
-        def create_login():
+        def create_login() -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=3,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current = create_login()
         second = create_login()
@@ -900,7 +953,10 @@ def test_concurrent_session_revocation_and_refresh(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(current, LoginResult)
 
         with Session(test_engine) as session:
             target = login_user(
@@ -910,7 +966,10 @@ def test_concurrent_session_revocation_and_refresh(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(target, LoginResult)
 
         barrier = Barrier(3)
 
@@ -1018,7 +1077,10 @@ def test_revoke_user_session_can_revoke_current_session(
                 access_token_expiry_minutes=15,
                 refresh_session_expiry_days=7,
                 max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
             )
+
+            assert isinstance(current, LoginResult)
 
         with Session(test_engine) as session:
             revoke_user_session(
@@ -1075,16 +1137,21 @@ def test_session_history_retention_ordering_and_isolation(
                 )
             session.commit()
 
-        def create_login(address: str):
+        def create_login(address: str) -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=address,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=10,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current = create_login(email)
         other_active = create_login(email)
@@ -1254,16 +1321,21 @@ def test_revoke_all_sessions_does_not_affect_other_users(
                 )
             session.commit()
 
-        def create_login(email: str):
+        def create_login(email: str) -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current_a = create_login(email_a)
         other_a = create_login(email_a)
@@ -1343,16 +1415,21 @@ def test_revoke_all_sessions_rolls_back_on_failure(
             session.add(user)
             session.commit()
 
-        def create_login():
+        def create_login() -> LoginResult:
             with Session(test_engine) as session:
-                return login_user(
+                result = login_user(
                     session,
                     email=email,
                     password=password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=3,
+                    session_recovery_expiry_minutes=5,
                 )
+
+                assert isinstance(result, LoginResult)
+
+            return result
 
         current = create_login()
         second = create_login()

@@ -54,6 +54,7 @@ from restling_server.users.schemas import (
     AdministratorPasswordResetData,
     AdministratorPasswordResetResponse,
     ChangePasswordRequest,
+    CompleteSessionRecoveryRequest,
     CorrectPendingEmailRequest,
     CreateUserRequest,
     CreateUserResponse,
@@ -72,6 +73,8 @@ from restling_server.users.schemas import (
     RestoreUserRequest,
     RevokeOtherSessionsData,
     RevokeOtherSessionsResponse,
+    SessionRecoverySessionDetail,
+    SessionRecoverySessionsResponse,
     UpdateUserProfileRequest,
     UserDetail,
     UserDetailResponse,
@@ -96,6 +99,7 @@ from restling_server.users.service import (
     InvalidCurrentPasswordError,
     InvalidEmailChangeTokenError,
     InvalidPasswordResetTokenError,
+    InvalidSessionRecoveryTokenError,
     InvitationNotAllowedError,
     InvitationRevocationAccessDeniedError,
     InvitationRevocationNotAllowedError,
@@ -104,7 +108,9 @@ from restling_server.users.service import (
     PasswordUnchangedError,
     ProfileUpdateNotAllowedError,
     SessionLimitReachedError,
+    SessionNotActiveError,
     SessionNotFoundError,
+    SessionRecoveryResult,
     UserAlreadyExistsError,
     UserCreationNotAllowedError,
     UserDetailNotAllowedError,
@@ -117,11 +123,13 @@ from restling_server.users.service import (
     cancel_email_change,
     change_user_email_as_administrator,
     change_user_password,
+    complete_session_recovery,
     correct_pending_user_email,
     create_user,
     get_user_detail,
     issue_administrator_password_reset,
     list_administrator_user_sessions,
+    list_session_recovery_sessions,
     list_user_session_history,
     list_users,
     login_user,
@@ -150,6 +158,34 @@ LogoutCredentials = Annotated[
     HTTPAuthorizationCredentials | None,
     Depends(logout_bearer_scheme),
 ]
+
+recovery_bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="SessionRecoveryBearer",
+    description="Restricted session-recovery credential.",
+)
+
+SessionRecoveryCredentials = Annotated[
+    HTTPAuthorizationCredentials | None,
+    Depends(recovery_bearer_scheme),
+]
+
+
+def unauthorized_session_recovery_response() -> JSONResponse:
+    """Return a generic response for invalid recovery credentials."""
+    return JSONResponse(
+        status_code=401,
+        content={
+            "error": {
+                "code": "INVALID_RECOVERY_TOKEN",
+                "message": "Invalid session recovery credential.",
+            }
+        },
+        headers={
+            "Cache-Control": "no-store",
+            "WWW-Authenticate": "Bearer",
+        },
+    )
 
 
 @router.post(
@@ -581,7 +617,7 @@ def login(
     request: Request,
     response: Response,
 ) -> LoginResponse | JSONResponse:
-    """Authenticate a user and issue session credentials."""
+    """Authenticate a user and issue login or recovery credentials."""
     settings = cast(Settings, request.app.state.settings)
 
     try:
@@ -592,6 +628,7 @@ def login(
             access_token_expiry_minutes=(settings.access_token_expiry_minutes),
             refresh_session_expiry_days=(settings.refresh_session_expiry_days),
             max_active_sessions=settings.max_active_sessions,
+            session_recovery_expiry_minutes=(settings.session_recovery_expiry_minutes),
         )
 
     except InvalidCredentialsError:
@@ -606,16 +643,18 @@ def login(
             headers={"Cache-Control": "no-store"},
         )
 
-    except SessionLimitReachedError:
-        # Restricted session-recovery credentials will be
-        # integrated when the recovery use case is implemented.
+    if isinstance(result, SessionRecoveryResult):
         return JSONResponse(
             status_code=409,
             content={
                 "error": {
                     "code": "SESSION_LIMIT_REACHED",
                     "message": "Maximum active sessions reached.",
-                }
+                },
+                "recovery": {
+                    "token": result.token,
+                    "expires_in": result.expires_in,
+                },
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -628,6 +667,132 @@ def login(
             refresh_token=result.refresh_token,
             token_type="Bearer",
             expires_in=settings.access_token_expiry_minutes * 60,
+            refresh_expires_at=result.session_expires_at,
+            session_id=result.session_id,
+        )
+    )
+
+
+@router.get(
+    "/session-recovery/sessions",
+    response_model=SessionRecoverySessionsResponse,
+    status_code=200,
+)
+def get_session_recovery_sessions(
+    credentials: SessionRecoveryCredentials,
+    session: DbSession,
+    response: Response,
+) -> SessionRecoverySessionsResponse | JSONResponse:
+    """List active sessions using a restricted recovery credential."""
+    if credentials is None:
+        return unauthorized_session_recovery_response()
+
+    try:
+        results = list_session_recovery_sessions(
+            session,
+            recovery_token=credentials.credentials,
+        )
+    except InvalidSessionRecoveryTokenError:
+        return unauthorized_session_recovery_response()
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return SessionRecoverySessionsResponse(
+        data=[
+            SessionRecoverySessionDetail(
+                session_id=item.session_id,
+                created_at=item.created_at,
+                expires_at=item.expires_at,
+                last_used_at=item.last_used_at,
+                login_ip=item.login_ip,
+                last_seen_ip=item.last_seen_ip,
+                machine_name=item.machine_name,
+                is_current=item.is_current,
+            )
+            for item in results
+        ],
+    )
+
+
+@router.post(
+    "/session-recovery/complete",
+    response_model=LoginResponse,
+    status_code=200,
+)
+def complete_recovery(
+    payload: CompleteSessionRecoveryRequest,
+    credentials: SessionRecoveryCredentials,
+    session: DbSession,
+    request: Request,
+    response: Response,
+) -> LoginResponse | JSONResponse:
+    """Replace an active session using a restricted recovery credential."""
+    if credentials is None:
+        return unauthorized_session_recovery_response()
+
+    settings = cast(Settings, request.app.state.settings)
+
+    try:
+        result = complete_session_recovery(
+            session,
+            recovery_token=credentials.credentials,
+            target_session_id=payload.revoke_session_id,
+            access_token_expiry_minutes=(settings.access_token_expiry_minutes),
+            refresh_session_expiry_days=(settings.refresh_session_expiry_days),
+            max_active_sessions=settings.max_active_sessions,
+        )
+
+    except InvalidSessionRecoveryTokenError:
+        return unauthorized_session_recovery_response()
+
+    except SessionNotFoundError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "SESSION_NOT_FOUND",
+                    "message": "Session not found.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except SessionNotActiveError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "SESSION_NOT_ACTIVE",
+                    "message": "Selected session is no longer active.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except SessionLimitReachedError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "SESSION_LIMIT_REACHED",
+                    "message": "Maximum active sessions reached.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    expires_in = int(
+        (result.access_token_expires_at - datetime.now(UTC)).total_seconds()
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return LoginResponse(
+        data=LoginTokenData(
+            access_token=result.access_token,
+            refresh_token=result.refresh_token,
+            token_type="Bearer",
+            expires_in=max(0, expires_in),
             refresh_expires_at=result.session_expires_at,
             session_id=result.session_id,
         )

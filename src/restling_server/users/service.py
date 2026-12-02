@@ -1,10 +1,10 @@
 """Application operations for user management."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from ipaddress import IPv6Address, ip_address
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from email_validator import EmailNotValidError, validate_email
@@ -31,6 +31,7 @@ from restling_server.users.models import (
     OneTimeToken,
     PasswordResetAttempt,
     RefreshTokenHistory,
+    SessionRecoveryToken,
     User,
 )
 from restling_server.users.password_reset_links import build_password_reset_url
@@ -97,6 +98,10 @@ class InvalidCredentialsError(Exception):
     """The supplied login credentials are invalid."""
 
 
+class InvalidSessionRecoveryTokenError(Exception):
+    """The session-recovery credential is invalid or no longer usable."""
+
+
 class InvalidCurrentPasswordError(Exception):
     """The supplied current password is incorrect."""
 
@@ -105,8 +110,12 @@ class SessionNotFoundError(InvalidCredentialsError):
     """The requested session does not belong to the user or does not exist."""
 
 
+class SessionNotActiveError(Exception):
+    """The selected login session is no longer active."""
+
+
 class SessionLimitReachedError(Exception):
-    """The account has reached its active-session limit."""
+    """A replacement session would exceed the active-session limit."""
 
 
 class AdministratorSessionAccessNotAllowedError(Exception):
@@ -178,6 +187,14 @@ class LoginResult:
     refresh_token: str
     access_token_expires_at: datetime
     session_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class SessionRecoveryResult:
+    """Restricted credential issued when the session limit is reached."""
+
+    token: str = field(repr=False)
+    expires_in: int
 
 
 @dataclass(frozen=True)
@@ -773,6 +790,30 @@ def revoke_user_invitations(
         session.flush()
 
 
+def _revoke_session_recovery_tokens(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+) -> int:
+    """Revoke outstanding recovery credentials and return their count."""
+    recovery_tokens = session.scalars(
+        select(SessionRecoveryToken)
+        .where(
+            SessionRecoveryToken.user_id == user_id,
+            SessionRecoveryToken.consumed_at.is_(None),
+            SessionRecoveryToken.revoked_at.is_(None),
+        )
+        .order_by(SessionRecoveryToken.id)
+        .with_for_update()
+    ).all()
+
+    for recovery_token in recovery_tokens:
+        recovery_token.revoked_at = now
+
+    return len(recovery_tokens)
+
+
 def _issue_password_reset_token(
     session: Session,
     *,
@@ -1130,6 +1171,12 @@ def reset_user_password(
             login_session.revoked_at = now
             login_session.revocation_reason = "password_reset"
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         # Persist the new credential and clear forced-reset state.
         user.password_hash = new_password_hash
         user.password_reset_required = False
@@ -1274,6 +1321,12 @@ def change_user_password(
             login_session.refresh_token_hash = None
             login_session.revoked_at = now
             login_session.revocation_reason = "password_changed"
+
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
 
         user.password_hash = new_password_hash
 
@@ -2023,6 +2076,12 @@ def verify_email_change(
             for other_token in other_tokens:
                 other_token.revoked_at = now
 
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=user.id,
+                now=now,
+            )
+
             session.add(
                 AuditLog(
                     actor_user_id=user.id,
@@ -2117,6 +2176,82 @@ def activate_user(
         session.flush()
 
 
+def _create_login_session(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+    access_token_expiry_minutes: int,
+    refresh_session_expiry_days: int,
+) -> LoginResult:
+    """Create a login session within an existing write transaction."""
+    raw_access_token = generate_token()
+    raw_refresh_token = generate_token()
+
+    session_expires_at = now + timedelta(
+        days=refresh_session_expiry_days,
+    )
+
+    access_token_expires_at = min(
+        now + timedelta(minutes=access_token_expiry_minutes),
+        session_expires_at,
+    )
+
+    login_session = LoginSession(
+        user_id=user_id,
+        refresh_token_hash=hash_token(raw_refresh_token),
+        created_at=now,
+        expires_at=session_expires_at,
+    )
+
+    session.add(login_session)
+    session.flush()
+
+    access_token = AccessToken(
+        session_id=login_session.id,
+        token_hash=hash_token(raw_access_token),
+        created_at=now,
+        expires_at=access_token_expires_at,
+    )
+
+    session.add(access_token)
+    session.flush()
+
+    return LoginResult(
+        session_id=login_session.id,
+        access_token=raw_access_token,
+        refresh_token=raw_refresh_token,
+        access_token_expires_at=access_token_expires_at,
+        session_expires_at=session_expires_at,
+    )
+
+
+def _create_session_recovery_token(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+    expiry_minutes: int,
+) -> SessionRecoveryResult:
+    """Issue a restricted credential within an existing transaction."""
+    raw_token = generate_token()
+
+    recovery_token = SessionRecoveryToken(
+        user_id=user_id,
+        token_hash=hash_token(raw_token),
+        created_at=now,
+        expires_at=now + timedelta(minutes=expiry_minutes),
+    )
+
+    session.add(recovery_token)
+    session.flush()
+
+    return SessionRecoveryResult(
+        token=raw_token,
+        expires_in=expiry_minutes * 60,
+    )
+
+
 def login_user(
     session: Session,
     *,
@@ -2125,12 +2260,14 @@ def login_user(
     access_token_expiry_minutes: int,
     refresh_session_expiry_days: int,
     max_active_sessions: int,
-) -> LoginResult:
-    """Authenticate a user and create an opaque-token login session."""
+    session_recovery_expiry_minutes: int,
+) -> LoginResult | SessionRecoveryResult:
+    """Authenticate a user and issue login or recovery credentials."""
     if (
         access_token_expiry_minutes < 1
         or refresh_session_expiry_days < 1
         or max_active_sessions < 1
+        or session_recovery_expiry_minutes < 1
     ):
         raise ValueError("Authentication settings must be positive.")
 
@@ -2175,46 +2312,23 @@ def login_user(
         if active_session_count is None:
             active_session_count = 0
 
+        result: LoginResult | SessionRecoveryResult
+
         if active_session_count >= max_active_sessions:
-            raise SessionLimitReachedError("Maximum active sessions reached.")
-
-        raw_access_token = generate_token()
-        raw_refresh_token = generate_token()
-
-        session_expires_at = now + timedelta(days=refresh_session_expiry_days)
-
-        access_token_expires_at = min(
-            now + timedelta(minutes=access_token_expiry_minutes),
-            session_expires_at,
-        )
-
-        login_session = LoginSession(
-            user_id=user.id,
-            refresh_token_hash=hash_token(raw_refresh_token),
-            created_at=now,
-            expires_at=session_expires_at,
-        )
-
-        session.add(login_session)
-        session.flush()
-
-        access_token = AccessToken(
-            session_id=login_session.id,
-            token_hash=hash_token(raw_access_token),
-            created_at=now,
-            expires_at=access_token_expires_at,
-        )
-
-        session.add(access_token)
-        session.flush()
-
-        result = LoginResult(
-            session_id=login_session.id,
-            access_token=raw_access_token,
-            refresh_token=raw_refresh_token,
-            access_token_expires_at=access_token_expires_at,
-            session_expires_at=session_expires_at,
-        )
+            result = _create_session_recovery_token(
+                session,
+                user_id=user.id,
+                now=now,
+                expiry_minutes=session_recovery_expiry_minutes,
+            )
+        else:
+            result = _create_login_session(
+                session,
+                user_id=user.id,
+                now=now,
+                access_token_expiry_minutes=access_token_expiry_minutes,
+                refresh_session_expiry_days=refresh_session_expiry_days,
+            )
 
     return result
 
@@ -2481,6 +2595,208 @@ def list_user_sessions(
         )
         for item in active_sessions
     ]
+
+
+def list_session_recovery_sessions(
+    session: Session,
+    *,
+    recovery_token: str,
+) -> list[SessionSummary]:
+    """List active sessions authorized by a restricted recovery credential."""
+    token_digest = hash_token(recovery_token)
+    now = datetime.now(UTC)
+
+    rows = session.execute(
+        select(SessionRecoveryToken.id, LoginSession)
+        .select_from(SessionRecoveryToken)
+        .join(
+            User,
+            User.id == SessionRecoveryToken.user_id,
+        )
+        .outerjoin(
+            LoginSession,
+            and_(
+                LoginSession.user_id == SessionRecoveryToken.user_id,
+                LoginSession.revoked_at.is_(None),
+                LoginSession.expires_at > now,
+            ),
+        )
+        .where(
+            SessionRecoveryToken.token_hash == token_digest,
+            SessionRecoveryToken.expires_at > now,
+            SessionRecoveryToken.consumed_at.is_(None),
+            SessionRecoveryToken.revoked_at.is_(None),
+            User.status == "active",
+            User.password_reset_required.is_(False),
+        )
+        .order_by(
+            LoginSession.created_at.desc(),
+            LoginSession.id,
+        )
+    ).all()
+
+    if not rows:
+        raise InvalidSessionRecoveryTokenError("Invalid session recovery credential.")
+
+    results: list[SessionSummary] = []
+
+    for _, login_session in rows:
+        # An outer join may return no associated login session.
+        item = cast(LoginSession | None, login_session)
+
+        if item is None:
+            continue
+
+        results.append(
+            SessionSummary(
+                session_id=item.id,
+                created_at=item.created_at,
+                expires_at=item.expires_at,
+                last_used_at=item.last_used_at,
+                login_ip=item.login_ip,
+                last_seen_ip=item.last_seen_ip,
+                machine_name=item.machine_name,
+                is_current=False,
+            )
+        )
+
+    return results
+
+
+def complete_session_recovery(
+    session: Session,
+    *,
+    recovery_token: str,
+    target_session_id: UUID,
+    access_token_expiry_minutes: int,
+    refresh_session_expiry_days: int,
+    max_active_sessions: int,
+) -> LoginResult:
+    """Atomically replace an active session using a recovery credential."""
+    if (
+        access_token_expiry_minutes < 1
+        or refresh_session_expiry_days < 1
+        or max_active_sessions < 1
+    ):
+        raise ValueError("Authentication settings must be positive.")
+
+    token_digest = hash_token(recovery_token)
+
+    with session.begin():
+        # Identify the account associated with the recovery credential.
+        user_id = session.scalar(
+            select(SessionRecoveryToken.user_id).where(
+                SessionRecoveryToken.token_hash == token_digest,
+            )
+        )
+
+        if user_id is None:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Serialize account-level authentication operations.
+        user = session.scalar(select(User).where(User.id == user_id).with_for_update())
+
+        if user is None or user.status != "active" or user.password_reset_required:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Re-read the credential after acquiring the user lock.
+        stored_token = session.scalar(
+            select(SessionRecoveryToken)
+            .where(
+                SessionRecoveryToken.user_id == user.id,
+                SessionRecoveryToken.token_hash == token_digest,
+            )
+            .with_for_update()
+        )
+
+        now = datetime.now(UTC)
+
+        if (
+            stored_token is None
+            or stored_token.expires_at <= now
+            or stored_token.consumed_at is not None
+            or stored_token.revoked_at is not None
+        ):
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        # Lock only the selected session belonging to this account.
+        target_session = session.scalar(
+            select(LoginSession)
+            .where(
+                LoginSession.id == target_session_id,
+                LoginSession.user_id == user.id,
+            )
+            .with_for_update()
+        )
+
+        # The credential may have expired while waiting for the session lock.
+        now = datetime.now(UTC)
+
+        if stored_token.expires_at <= now:
+            raise InvalidSessionRecoveryTokenError(
+                "Invalid session recovery credential."
+            )
+
+        if target_session is None:
+            raise SessionNotFoundError("Session not found.")
+
+        if target_session.revoked_at is not None or target_session.expires_at <= now:
+            raise SessionNotActiveError("Selected session is no longer active.")
+
+        # Ensure replacement remains within the current session limit.
+        active_session_count = session.scalar(
+            select(func.count(LoginSession.id)).where(
+                LoginSession.user_id == user.id,
+                LoginSession.revoked_at.is_(None),
+                LoginSession.expires_at > now,
+            )
+        )
+
+        if active_session_count is None:
+            active_session_count = 0
+
+        if active_session_count > max_active_sessions:
+            raise SessionLimitReachedError("Maximum active sessions reached.")
+
+        # Revoke the selected session before creating its replacement.
+        target_session.refresh_token_hash = None
+        target_session.revoked_at = now
+        target_session.revocation_reason = "session_recovery"
+
+        session.flush()
+
+        result = _create_login_session(
+            session,
+            user_id=user.id,
+            now=now,
+            access_token_expiry_minutes=access_token_expiry_minutes,
+            refresh_session_expiry_days=refresh_session_expiry_days,
+        )
+
+        # Consume the credential only within the successful transaction.
+        stored_token.consumed_at = now
+
+        session.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                action="user.session.recovered",
+                event_metadata={
+                    "revoked_session_id": str(target_session.id),
+                    "replacement_session_id": str(result.session_id),
+                },
+            )
+        )
+
+        session.flush()
+
+    return result
 
 
 def _query_session_history(
@@ -2858,7 +3174,13 @@ def revoke_administrator_user_sessions(
             .with_for_update()
         ).all()
 
-        if not active_sessions:
+        revoked_recovery_count = _revoke_session_recovery_tokens(
+            session,
+            user_id=target_user.id,
+            now=now,
+        )
+
+        if not active_sessions and revoked_recovery_count == 0:
             return
 
         for active_session in active_sessions:
@@ -2873,6 +3195,7 @@ def revoke_administrator_user_sessions(
                 action="user.sessions.revoked",
                 event_metadata={
                     "revoked_count": len(active_sessions),
+                    "revoked_recovery_count": revoked_recovery_count,
                 },
             )
         )
@@ -3104,6 +3427,12 @@ def revoke_all_user_sessions(
             active_session.revoked_at = now
             active_session.revocation_reason = "user_revoked"
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         session.flush()
 
 
@@ -3192,6 +3521,12 @@ def suspend_user(
         for token in pending_email_tokens:
             token.revoked_at = now
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         user.status = "suspended"
 
         session.add(
@@ -3241,6 +3576,14 @@ def restore_user(
             raise UserRestorationNotAllowedError(
                 "Account is not eligible for restoration."
             )
+
+        now = datetime.now(UTC)
+
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
 
         user.status = "active"
 
@@ -3774,6 +4117,12 @@ def change_user_email_as_administrator(
                 target_session.revoked_at = now
                 target_session.revocation_reason = "email_changed"
 
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=target.id,
+                now=now,
+            )
+
             target.email = original_email
             target.normalized_email = normalized_email
 
@@ -3850,6 +4199,62 @@ def cleanup_one_time_tokens(
         session.execute(
             delete(OneTimeToken).where(
                 OneTimeToken.id.in_(token_ids),
+            )
+        )
+
+        return len(token_ids)
+
+
+def cleanup_session_recovery_tokens(
+    session: Session,
+    *,
+    now: datetime,
+    retention_days: int,
+    batch_size: int,
+) -> int:
+    """Delete one bounded batch of recovery tokens beyond retention."""
+    if retention_days < 1:
+        raise ValueError("Recovery-token retention must be positive.")
+
+    if batch_size < 1:
+        raise ValueError("Cleanup batch size must be positive.")
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Cleanup time must be timezone-aware.")
+
+    cutoff = now - timedelta(days=retention_days)
+
+    with session.begin():
+        token_ids = session.scalars(
+            select(SessionRecoveryToken.id)
+            .where(
+                or_(
+                    and_(
+                        SessionRecoveryToken.consumed_at.is_not(None),
+                        SessionRecoveryToken.consumed_at <= cutoff,
+                    ),
+                    and_(
+                        SessionRecoveryToken.revoked_at.is_not(None),
+                        SessionRecoveryToken.revoked_at <= cutoff,
+                    ),
+                    and_(
+                        SessionRecoveryToken.consumed_at.is_(None),
+                        SessionRecoveryToken.revoked_at.is_(None),
+                        SessionRecoveryToken.expires_at <= cutoff,
+                    ),
+                )
+            )
+            .order_by(SessionRecoveryToken.id)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        if not token_ids:
+            return 0
+
+        session.execute(
+            delete(SessionRecoveryToken).where(
+                SessionRecoveryToken.id.in_(token_ids),
             )
         )
 

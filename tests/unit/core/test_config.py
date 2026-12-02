@@ -385,3 +385,76 @@ def test_password_reset_rate_limits_reject_nonpositive_values(
         error["loc"] == (setting,) and error["type"] == "greater_than_equal"
         for error in exc_info.value.errors()
     )
+
+
+def test_session_recovery_settings_have_secure_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Session-recovery credentials have short lifetimes by default."""
+    monkeypatch.chdir(tmp_path)
+
+    for variable in (
+        "RESTLING_SESSION_RECOVERY_EXPIRY_MINUTES",
+        "RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+    settings = make_settings("http://localhost:8000")
+
+    assert settings.session_recovery_expiry_minutes == 5
+    assert settings.session_recovery_token_retention_days == 30
+
+
+@pytest.mark.parametrize(
+    ("expiry_minutes", "retention_days"),
+    [
+        (1, 1),
+        (10, 60),
+    ],
+)
+def test_session_recovery_settings_are_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+    expiry_minutes: int,
+    retention_days: int,
+) -> None:
+    """Administrators can configure recovery expiry and retention."""
+    monkeypatch.setenv(
+        "RESTLING_SESSION_RECOVERY_EXPIRY_MINUTES",
+        str(expiry_minutes),
+    )
+
+    monkeypatch.setenv(
+        "RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS",
+        str(retention_days),
+    )
+
+    settings = make_settings("http://localhost:8000")
+
+    assert settings.session_recovery_expiry_minutes == expiry_minutes
+    assert settings.session_recovery_token_retention_days == retention_days
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "RESTLING_SESSION_RECOVERY_EXPIRY_MINUTES",
+        "RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS",
+    ],
+)
+@pytest.mark.parametrize("invalid_value", [0, -1])
+def test_session_recovery_settings_reject_nonpositive_values(
+    setting: str,
+    invalid_value: int,
+) -> None:
+    """Recovery expiry and retention must be positive integers."""
+    with pytest.raises(ValidationError) as exc_info:
+        make_settings(
+            "http://localhost:8000",
+            **{setting: invalid_value},
+        )
+
+    assert any(
+        error["loc"] == (setting,) and error["type"] == "greater_than_equal"
+        for error in exc_info.value.errors()
+    )

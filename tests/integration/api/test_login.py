@@ -141,7 +141,7 @@ def test_login_enforces_session_limit(
     api_client: TestClient,
     test_engine: Engine,
 ) -> None:
-    """A third login cannot exceed the configured two-session limit."""
+    """Session-limit recovery must not create normal login credentials."""
     email = f"limit-{uuid7().hex}@example.com"
     password = "A secure session passphrase #8472"
 
@@ -163,11 +163,82 @@ def test_login_enforces_session_limit(
     assert first.status_code == 200
     assert second.status_code == 200
     assert third.status_code == 409
-
-    assert third.json()["error"]["code"] == "SESSION_LIMIT_REACHED"
     assert third.headers["cache-control"] == "no-store"
 
-    assert first.json()["data"]["session_id"] != second.json()["data"]["session_id"]
+    payload = third.json()
+
+    assert set(payload) == {"error", "recovery"}
+
+    assert payload["error"] == {
+        "code": "SESSION_LIMIT_REACHED",
+        "message": "Maximum active sessions reached.",
+    }
+
+    recovery = payload["recovery"]
+
+    assert set(recovery) == {"token", "expires_in"}
+    assert isinstance(recovery["token"], str)
+    assert recovery["token"]
+    assert recovery["expires_in"] == 300
+
+    first_data = first.json()["data"]
+    second_data = second.json()["data"]
+
+    assert first_data["session_id"] != second_data["session_id"]
+
+    # Recovery credentials must not be normal login credentials.
+    for data in (first_data, second_data):
+        assert recovery["token"] != data["access_token"]
+        assert recovery["token"] != data["refresh_token"]
+
+    # Recovery credentials cannot authenticate protected endpoints.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers={
+            "Authorization": f"Bearer {recovery['token']}",
+        },
+    )
+
+    assert profile_response.status_code == 401
+
+    # Recovery credentials cannot be exchanged for normal credentials.
+    refresh_response = api_client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": recovery["token"]},
+    )
+
+    assert refresh_response.status_code == 401
+
+    # Existing access credentials must remain usable.
+    for data in (first_data, second_data):
+        response = api_client.get(
+            "/api/v1/users/me",
+            headers={
+                "Authorization": f"Bearer {data['access_token']}",
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["data"]["email"] == email
+
+    # An incorrect password cannot obtain a recovery credential.
+    rejected = api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": email,
+            "password": "incorrect-password",
+        },
+    )
+
+    assert rejected.status_code == 401
+    assert rejected.headers["cache-control"] == "no-store"
+
+    assert rejected.json() == {
+        "error": {
+            "code": "INVALID_CREDENTIALS",
+            "message": "Invalid email address or password.",
+        }
+    }
 
 
 def test_login_validates_request_body(
