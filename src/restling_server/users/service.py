@@ -4205,6 +4205,62 @@ def cleanup_one_time_tokens(
         return len(token_ids)
 
 
+def cleanup_session_recovery_tokens(
+    session: Session,
+    *,
+    now: datetime,
+    retention_days: int,
+    batch_size: int,
+) -> int:
+    """Delete one bounded batch of recovery tokens beyond retention."""
+    if retention_days < 1:
+        raise ValueError("Recovery-token retention must be positive.")
+
+    if batch_size < 1:
+        raise ValueError("Cleanup batch size must be positive.")
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Cleanup time must be timezone-aware.")
+
+    cutoff = now - timedelta(days=retention_days)
+
+    with session.begin():
+        token_ids = session.scalars(
+            select(SessionRecoveryToken.id)
+            .where(
+                or_(
+                    and_(
+                        SessionRecoveryToken.consumed_at.is_not(None),
+                        SessionRecoveryToken.consumed_at <= cutoff,
+                    ),
+                    and_(
+                        SessionRecoveryToken.revoked_at.is_not(None),
+                        SessionRecoveryToken.revoked_at <= cutoff,
+                    ),
+                    and_(
+                        SessionRecoveryToken.consumed_at.is_(None),
+                        SessionRecoveryToken.revoked_at.is_(None),
+                        SessionRecoveryToken.expires_at <= cutoff,
+                    ),
+                )
+            )
+            .order_by(SessionRecoveryToken.id)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        if not token_ids:
+            return 0
+
+        session.execute(
+            delete(SessionRecoveryToken).where(
+                SessionRecoveryToken.id.in_(token_ids),
+            )
+        )
+
+        return len(token_ids)
+
+
 def cleanup_expired_access_tokens(
     session: Session,
     *,
