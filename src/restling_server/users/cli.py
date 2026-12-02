@@ -34,6 +34,7 @@ from restling_server.users.service import (
     cleanup_inactive_sessions,
     cleanup_one_time_tokens,
     cleanup_password_reset_attempts,
+    cleanup_session_recovery_tokens,
 )
 
 
@@ -309,6 +310,23 @@ def main() -> None:
                         if deleted_count < batch_size:
                             break
 
+                    # Clean up historical session-recovery credentials.
+                    session_recovery_tokens_deleted = 0
+
+                    while True:
+                        with session_factory() as session:
+                            deleted_count = cleanup_session_recovery_tokens(
+                                session,
+                                now=now,
+                                retention_days=settings.session_recovery_token_retention_days,
+                                batch_size=batch_size,
+                            )
+
+                        session_recovery_tokens_deleted += deleted_count
+
+                        if deleted_count < batch_size:
+                            break
+
                     # Clean up expired access credentials.
                     access_deleted = 0
 
@@ -363,6 +381,9 @@ def main() -> None:
                     total_tokens_deleted = one_time_deleted + access_deleted
 
                     print(f"Authentication tokens deleted: {total_tokens_deleted}")
+                    print(
+                        f"Session-recovery tokens deleted: {session_recovery_tokens_deleted}"
+                    )
                     print(f"Inactive sessions deleted: {sessions_deleted}")
                     print(
                         f"Password-recovery attempts deleted: {recovery_attempts_deleted}"
