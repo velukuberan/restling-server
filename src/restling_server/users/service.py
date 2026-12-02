@@ -790,6 +790,30 @@ def revoke_user_invitations(
         session.flush()
 
 
+def _revoke_session_recovery_tokens(
+    session: Session,
+    *,
+    user_id: UUID,
+    now: datetime,
+) -> int:
+    """Revoke outstanding recovery credentials and return their count."""
+    recovery_tokens = session.scalars(
+        select(SessionRecoveryToken)
+        .where(
+            SessionRecoveryToken.user_id == user_id,
+            SessionRecoveryToken.consumed_at.is_(None),
+            SessionRecoveryToken.revoked_at.is_(None),
+        )
+        .order_by(SessionRecoveryToken.id)
+        .with_for_update()
+    ).all()
+
+    for recovery_token in recovery_tokens:
+        recovery_token.revoked_at = now
+
+    return len(recovery_tokens)
+
+
 def _issue_password_reset_token(
     session: Session,
     *,
@@ -1147,6 +1171,12 @@ def reset_user_password(
             login_session.revoked_at = now
             login_session.revocation_reason = "password_reset"
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         # Persist the new credential and clear forced-reset state.
         user.password_hash = new_password_hash
         user.password_reset_required = False
@@ -1291,6 +1321,12 @@ def change_user_password(
             login_session.refresh_token_hash = None
             login_session.revoked_at = now
             login_session.revocation_reason = "password_changed"
+
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
 
         user.password_hash = new_password_hash
 
@@ -2039,6 +2075,12 @@ def verify_email_change(
 
             for other_token in other_tokens:
                 other_token.revoked_at = now
+
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=user.id,
+                now=now,
+            )
 
             session.add(
                 AuditLog(
@@ -3132,7 +3174,13 @@ def revoke_administrator_user_sessions(
             .with_for_update()
         ).all()
 
-        if not active_sessions:
+        revoked_recovery_count = _revoke_session_recovery_tokens(
+            session,
+            user_id=target_user.id,
+            now=now,
+        )
+
+        if not active_sessions and revoked_recovery_count == 0:
             return
 
         for active_session in active_sessions:
@@ -3147,6 +3195,7 @@ def revoke_administrator_user_sessions(
                 action="user.sessions.revoked",
                 event_metadata={
                     "revoked_count": len(active_sessions),
+                    "revoked_recovery_count": revoked_recovery_count,
                 },
             )
         )
@@ -3378,6 +3427,12 @@ def revoke_all_user_sessions(
             active_session.revoked_at = now
             active_session.revocation_reason = "user_revoked"
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         session.flush()
 
 
@@ -3466,6 +3521,12 @@ def suspend_user(
         for token in pending_email_tokens:
             token.revoked_at = now
 
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
+
         user.status = "suspended"
 
         session.add(
@@ -3515,6 +3576,14 @@ def restore_user(
             raise UserRestorationNotAllowedError(
                 "Account is not eligible for restoration."
             )
+
+        now = datetime.now(UTC)
+
+        _revoke_session_recovery_tokens(
+            session,
+            user_id=user.id,
+            now=now,
+        )
 
         user.status = "active"
 
@@ -4047,6 +4116,12 @@ def change_user_email_as_administrator(
                 target_session.refresh_token_hash = None
                 target_session.revoked_at = now
                 target_session.revocation_reason = "email_changed"
+
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=target.id,
+                now=now,
+            )
 
             target.email = original_email
             target.normalized_email = normalized_email

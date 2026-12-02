@@ -573,7 +573,10 @@ def test_administrator_revokes_all_user_sessions(
         ).all()
 
         assert len(events) == 1
-        assert events[0].event_metadata["revoked_count"] == 2
+        assert events[0].event_metadata == {
+            "revoked_count": 2,
+            "revoked_recovery_count": 0,
+        }
 
 
 def test_administrator_bulk_revocation_is_idempotent(
@@ -601,7 +604,10 @@ def test_administrator_bulk_revocation_is_idempotent(
         ).all()
 
         assert len(events) == 1
-        assert events[0].event_metadata["revoked_count"] == 1
+        assert events[0].event_metadata == {
+            "revoked_count": 1,
+            "revoked_recovery_count": 0,
+        }
 
 
 def test_regular_user_cannot_bulk_revoke_sessions(
