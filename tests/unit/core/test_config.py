@@ -458,3 +458,53 @@ def test_session_recovery_settings_reject_nonpositive_values(
         error["loc"] == (setting,) and error["type"] == "greater_than_equal"
         for error in exc_info.value.errors()
     )
+
+
+def test_audit_log_retention_has_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Security audit records are retained for 365 days by default."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(
+        "RESTLING_AUDIT_LOG_RETENTION_DAYS",
+        raising=False,
+    )
+
+    settings = make_settings("http://localhost:8000")
+
+    assert settings.audit_log_retention_days == 365
+
+
+@pytest.mark.parametrize("retention_days", [1, 90, 730])
+def test_audit_log_retention_is_configurable(
+    monkeypatch: pytest.MonkeyPatch,
+    retention_days: int,
+) -> None:
+    """Administrators can configure audit-log retention."""
+    monkeypatch.setenv(
+        "RESTLING_AUDIT_LOG_RETENTION_DAYS",
+        str(retention_days),
+    )
+
+    settings = make_settings("http://localhost:8000")
+
+    assert settings.audit_log_retention_days == retention_days
+
+
+@pytest.mark.parametrize("invalid_value", [0, -1])
+def test_audit_log_retention_rejects_nonpositive_values(
+    invalid_value: int,
+) -> None:
+    """Audit-log retention must be at least one day."""
+    with pytest.raises(ValidationError) as exc_info:
+        make_settings(
+            "http://localhost:8000",
+            RESTLING_AUDIT_LOG_RETENTION_DAYS=invalid_value,
+        )
+
+    assert any(
+        error["loc"] == ("RESTLING_AUDIT_LOG_RETENTION_DAYS",)
+        and error["type"] == "greater_than_equal"
+        for error in exc_info.value.errors()
+    )

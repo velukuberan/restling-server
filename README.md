@@ -298,10 +298,140 @@ Recovery credential cleanup is implemented as a bounded,
 transactional application operation with PostgreSQL row locking
 to support concurrent execution safely.
 
-Scheduled CLI cleanup orchestration is not yet implemented.
+Recovery credential cleanup is included in the scheduled
+authentication maintenance command (`restling-admin cleanup-auth`).
 
 Credential validity is enforced independently of cleanup
 execution.
+
+
+### Authentication maintenance and scheduled cleanup
+
+The administrator CLI provides a dedicated maintenance command
+for removing obsolete authentication records and historical
+security audit records.
+
+Run the command from the configured server environment:
+
+```bash
+uv run restling-admin cleanup-auth
+```
+
+The command does not require an authenticated application session.
+Access must be restricted through the trusted server operating
+environment and database credentials.
+
+#### Cleanup operations and retention
+
+| Record category | Default retention | Configuration |
+| --- | --- | --- |
+| One-time credentials | 30 days | `RESTLING_ONE_TIME_TOKEN_RETENTION_DAYS` |
+| Session-recovery credentials | 30 days | `RESTLING_SESSION_RECOVERY_TOKEN_RETENTION_DAYS` |
+| Expired access credentials | 1 hour | `RESTLING_EXPIRED_ACCESS_TOKEN_RETENTION_HOURS` |
+| Inactive login sessions | 30 days | `RESTLING_SESSION_HISTORY_RETENTION_DAYS` |
+| Password-recovery attempts | At least 1 hour | Derived from `RESTLING_PASSWORD_RESET_COOLDOWN_SECONDS` |
+| Email-change SMTP delivery attempts | 1 hour | Fixed |
+| Security audit records | 365 days | `RESTLING_AUDIT_LOG_RETENTION_DAYS` |
+
+Configurable retention values must be positive integers.
+
+Retention eligibility is determined independently for each record
+category:
+
+- Consumed one-time and session-recovery credentials are retained
+  from their consumption timestamp.
+- Revoked one-time and session-recovery credentials are retained
+  from their revocation timestamp.
+- Expired, unused, and unrevoked credentials are retained from
+  their expiration timestamp.
+- Expired access credentials are retained from their expiration
+  timestamp.
+- Inactive login sessions are retained from their revocation
+  timestamp or, for unrevoked expired sessions, their expiration
+  timestamp.
+- Password-recovery attempts are retained from their creation
+  timestamp for the greater of one hour or the configured
+  password-recovery cooldown.
+- Email-change SMTP delivery attempts are retained from their
+  creation timestamp for one hour.
+- Security audit records are retained from their creation
+  timestamp.
+
+Refresh-token replay history is retained with its associated login
+session. Deleting an obsolete login session also removes its
+dependent access credentials and refresh-token history.
+
+Historical audit records remain independent of account existence.
+Permanent account deletion does not bypass audit-log retention.
+
+#### Execution and concurrency safeguards
+
+The maintenance command:
+
+- Captures a single UTC timestamp for the entire execution.
+- Processes records in bounded batches of up to 1,000 records.
+- Uses an independent database transaction for each batch.
+- Uses PostgreSQL row locking with `SKIP LOCKED` to avoid waiting
+  for records locked by competing transactions.
+- Acquires a PostgreSQL session-level advisory lock to prevent
+  overlapping maintenance executions against the same database.
+- Releases the advisory lock when execution completes or fails.
+- Reports separate deletion counts for all seven cleanup operations.
+
+A database failure rolls back the affected transaction without
+reversing previously committed batches. The command can be
+executed again to resume cleanup safely.
+
+Temporarily locked records may remain after a maintenance
+execution and become eligible for a subsequent execution.
+
+The command is repeatable. Running it again after all eligible
+records have been removed reports zero deletions.
+
+Authentication, credential expiration, session revocation, and
+rate-limit enforcement remain independent of maintenance execution.
+Delayed cleanup does not extend credential validity or reactivate
+revoked sessions.
+
+#### Scheduled execution
+
+Production deployments should execute authentication maintenance
+hourly using an external scheduler, such as cron, a systemd timer,
+or an equivalent deployment scheduling facility.
+
+The application does not start an internal maintenance scheduler.
+API worker processes and application restarts do not control
+maintenance scheduling.
+
+For example, a Linux deployment using cron may configure:
+
+```cron
+0 * * * * cd /opt/restling-server && /opt/restling-server/.venv/bin/restling-admin cleanup-auth
+```
+
+The example assumes that the application and its virtual environment
+are installed at the specified paths. Adapt these paths and the
+execution environment to the actual deployment.
+
+The scheduled process must:
+
+- Run under a trusted operating-system service account.
+- Use the intended server database and validated configuration.
+- Have access to the required runtime environment and secrets.
+- Capture command output and monitor unsuccessful executions.
+- Avoid exposing database credentials or authentication secrets
+  in scheduler configuration or logs.
+
+Overlapping executions are rejected by the database advisory lock,
+including executions initiated from different application hosts
+against the same database.
+
+Operators should investigate repeated maintenance failures and
+monitor database growth. Reducing retention settings may make
+additional historical records permanently eligible for deletion.
+
+Audit retention must be configured according to the deployment's
+security, operational, and applicable record-retention requirements.
 
 ### Security and operational safeguards
 

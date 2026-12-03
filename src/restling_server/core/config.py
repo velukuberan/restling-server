@@ -132,6 +132,12 @@ class Settings(BaseSettings):
         validation_alias="RESTLING_EXPIRED_ACCESS_TOKEN_RETENTION_HOURS",
     )
 
+    audit_log_retention_days: int = Field(
+        default=365,
+        ge=1,
+        validation_alias="RESTLING_AUDIT_LOG_RETENTION_DAYS",
+    )
+
     public_url: AnyHttpUrl | None = Field(
         default=None,
         validation_alias="RESTLING_PUBLIC_URL",

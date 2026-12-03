@@ -1366,7 +1366,15 @@ def test_cleanup_auth_cli_rejects_overlapping_run(
 
 @pytest.mark.parametrize(
     "failure_table",
-    ["one_time_tokens", "password_reset_attempts"],
+    [
+        "one_time_tokens",
+        "session_recovery_tokens",
+        "access_tokens",
+        "sessions",
+        "password_reset_attempts",
+        "email_change_delivery_attempts",
+        "audit_logs",
+    ],
 )
 def test_cleanup_auth_cli_releases_lock_after_database_failure(
     monkeypatch: pytest.MonkeyPatch,
@@ -1711,7 +1719,8 @@ def test_cleanup_auth_cli_deletes_obsolete_password_reset_attempts(
 
     captured = capsys.readouterr()
 
-    assert "Authentication tokens deleted: 0" in captured.out
+    assert "One-time tokens deleted: 0" in captured.out
+    assert "Expired access tokens deleted: 0" in captured.out
     assert "Inactive sessions deleted: 0" in captured.out
     assert "Password-recovery attempts deleted: 1" in captured.out
     assert captured.err == ""
