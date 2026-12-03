@@ -224,3 +224,17 @@ The final module structure must be determined through a focused architectural re
 - Dependent users-feature modules.
 - Relevant HTTP and CLI adapters.
 - Associated automated tests.
+
+### Application module organization
+
+Follow the architectural decision recorded in DEC-002 of `ARCHITECTURE_DECISION_RECORD.md`.
+
+The refactoring must organize the existing application service layer into cohesive, responsibility-oriented modules.
+
+Existing application modules, including `invitations.py`, `password_recovery.py`, and `email_change.py`, should be evaluated as natural locations for related application responsibilities.
+
+Do not introduce an additional orchestration layer between external adapters and application services.
+
+The objective is to improve cohesion and correct responsibility boundaries within the existing architecture, not to increase the number of architectural layers.
+
+The final module organization must be reviewed and agreed upon before implementation.
