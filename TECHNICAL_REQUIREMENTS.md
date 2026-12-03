@@ -104,15 +104,19 @@ Specific identity flows, token/session formats, password-hashing library, and se
 
 ## 9. Configuration and Deployment
 
-- The primary deployment target is a **centrally hosted, multi-user service**.
+- Support both **centrally hosted and privately self-hosted multi-user deployments** using the same application architecture and REST API contracts.
+- Deployment location must not change server-side identity, authentication, authorization, or resource ownership semantics.
+- Support operation without SMTP, including administrator-assisted account invitations and password recovery.
+- Provision the initial system administrator through a secure, interactive server-side CLI.
 - Separate local, test, and production configuration without hardcoded environment-specific credentials.
 - Keep operational configuration explicit and documented, including database connection settings and connection-pool limits.
+- Require secure transport in production, validated security configuration, and trusted public URLs for credential-bearing links.
 - Support clean application startup and shutdown, and provide basic health/readiness capabilities appropriate to the deployment.
 - Ensure database migrations can be applied before deploying application code that depends on them.
+- Preserve valid authentication and session state across ordinary application restarts.
+- Perform scheduled authentication-data cleanup through a dedicated CLI operation invoked by an external scheduler.
 - Record production failures and operationally useful events without exposing secrets or unnecessarily sensitive data.
-- Deployment topology, hosting provider, process/worker count, containerization, and monitoring stack are not yet prescribed by this document.
-
-A future self-hosted distribution or alternative server implementation is **not** assumed by this initial hosted deployment baseline. If such support becomes a committed requirement, its compatibility and protocol obligations must be specified separately.
+- Deployment topology, hosting provider, process/worker count, containerization, and monitoring stack are not prescribed by this document.
 
 ## 10. Code Quality and Testing Requirements
 
