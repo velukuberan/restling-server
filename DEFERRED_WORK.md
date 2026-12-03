@@ -132,3 +132,95 @@ Resume this item during a subsequent administrative feature milestone, after RS-
 ### Completion criteria
 
 Verify administrator authorization, pagination, historical identity preservation, response safety, and read-only access through appropriate automated and integration tests.
+
+## DW-003 — Users service decomposition and cohesion
+
+**Status:** Deferred
+
+**Origin:** RS-003 architecture and code quality review
+
+**Finding:** F-15
+
+### Background
+
+The users feature has grown substantially during RS-003 implementation.
+
+The existing `users/service.py` contains multiple application responsibilities, including:
+
+- Administrator bootstrap.
+- Account creation and lifecycle management.
+- Invitation management.
+- Account activation.
+- Password management and recovery.
+- Email-address management.
+- Authentication and token rotation.
+- Session management and recovery.
+- User profile management.
+- Authentication-data maintenance.
+- Security-event auditing.
+
+The concern is not the number of lines in the file, but the concentration of multiple independently evolving responsibilities within a single module.
+
+### Reason for deferral
+
+Structural refactoring is intentionally deferred until the existing functionality has been validated through automated regression tests, Postman API validation, and frontend integration.
+
+Combining structural refactoring with outstanding security remediation would increase review complexity and make regression investigation more difficult.
+
+### Objectives
+
+- Improve functional cohesion within the users feature.
+- Establish clear internal responsibility boundaries.
+- Reduce unnecessary coupling between application operations.
+- Improve maintainability, extensibility, and discoverability.
+- Consolidate repeated implementation patterns where meaningful.
+- Prepare the users feature for future collaboration with other application features.
+
+### Architectural constraints
+
+- Preserve the feature-oriented modular monolith.
+- Preserve the existing users feature ownership.
+- Preserve public REST API contracts.
+- Preserve existing security policies and authorization boundaries.
+- Preserve application-owned transaction boundaries.
+- Preserve database locking order and concurrency guarantees.
+- Retain synchronous SQLAlchemy.
+- Do not introduce speculative interfaces, generic repositories, or unnecessary architectural layers.
+- Do not split modules solely to satisfy arbitrary file-size or line-count limits.
+- Do not restructure production code solely to accommodate testing tools.
+
+### Implementation approach
+
+Before refactoring:
+
+1. Identify cohesive application responsibilities and their dependencies.
+2. Propose the smallest compatible internal module structure.
+3. Review shared operations and potential circular dependencies.
+4. Identify transaction and concurrency invariants that must remain unchanged.
+5. Refactor incrementally, validating behaviour after each meaningful change.
+
+The final module structure must be determined through a focused architectural review rather than prescribed prematurely.
+
+### Implementation prerequisites
+
+- Complete RS-003 acceptance reviews.
+- Complete approved remediation.
+- Pass the full automated regression suite.
+- Complete Postman API validation.
+- Complete initial frontend integration and end-to-end validation.
+
+### Completion criteria
+
+- Application responsibilities are organized into cohesive modules.
+- Existing REST API and CLI contracts remain compatible.
+- Existing security and concurrency guarantees remain intact.
+- All automated regression tests and quality checks pass.
+- Postman and frontend workflows remain functional.
+- Relevant architecture documentation and architectural decision records reflect the resulting design.
+
+### Affected repository paths
+
+- `src/restling_server/users/service.py`
+- Dependent users-feature modules.
+- Relevant HTTP and CLI adapters.
+- Associated automated tests.
