@@ -172,3 +172,17 @@ Implementation is deferred under DW-003 until approved remediation, automated re
 - `src/restling_server/users/invitations.py`
 - Other relevant application modules within the users feature.
 - Associated automated tests.
+
+**References:** F-15, F-16, F-17, DW-003
+
+### External adapter boundaries
+
+The responsibility separation applies equally to HTTP, CLI, and any future external application adapters.
+
+External adapters translate inputs and outputs between their respective interfaces and application operations.
+
+Business rules, authorization decisions, feature-specific persistence queries, workflow orchestration, and transaction ownership belong to the appropriate application modules.
+
+External adapters may initialize and wire infrastructure dependencies but must not independently implement application policies or feature-specific persistence operations.
+
+Shared application behaviour must be reused across adapters where appropriate without weakening adapter-specific security requirements.

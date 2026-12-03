@@ -238,3 +238,22 @@ Do not introduce an additional orchestration layer between external adapters and
 The objective is to improve cohesion and correct responsibility boundaries within the existing architecture, not to increase the number of architectural layers.
 
 The final module organization must be reviewed and agreed upon before implementation.
+
+
+### CLI adapter responsibility refinement (F-17)
+
+The CLI is an external application adapter and must follow the same responsibility boundaries as the HTTP adapter.
+
+The current CLI implementation contains feature-specific ORM queries, administrator authentication and eligibility decisions, pending-account lookup logic, transaction coordination, and authentication-maintenance workflow orchestration.
+
+These responsibilities must be relocated to appropriate application operations within the users feature.
+
+The CLI must remain responsible for argument parsing, interactive input, infrastructure initialization, application operation invocation, safe terminal output, and exit-status handling.
+
+The CLI must not directly execute feature-specific ORM queries or independently implement business rules and authorization policies.
+
+Infrastructure initialization at the CLI composition boundary remains permitted.
+
+Existing CLI commands, arguments, output contracts, authorization policies, transaction boundaries, advisory locks, and concurrency guarantees must be preserved.
+
+This refinement must be implemented alongside F-15 and F-16 without introducing an additional architectural layer.
