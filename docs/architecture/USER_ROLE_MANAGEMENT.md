@@ -47,7 +47,47 @@ Account lifecycle operations to specify before implementation:
 - Password or credential recovery, where applicable.
 - Account deactivation or deletion and its effect on project ownership.
 
-**Open:** email verification policy, login identifiers, password policy and hashing implementation, session/token format, MFA, recovery flows, deletion/retention policy, and account-status state machine.
+### 3.1 Login identity and email changes
+
+Each user account has an immutable, server-generated UUIDv7 identifier and a case-insensitive, unique email address used for authentication.
+
+Changing the login email must not change the user's identifier, account ownership, project memberships, or authorization assignments.
+
+**Self-service email changes**
+
+- Require an authenticated, eligible user to verify their current password.
+- Require verification through the new email address before changing the login identity.
+- Preserve the existing login email and valid sessions until verification succeeds.
+- Use a single-use verification credential stored only as a cryptographic hash, with a configurable expiry of 30 minutes by default.
+- Allow replacement and cancellation of outstanding email-change verification credentials.
+- Enforce email uniqueness when requesting and completing an email change, including concurrent requests.
+- Notify the previous email address after successful verification. Notification failure must not reverse the completed change.
+- Require configured SMTP delivery for self-service email verification.
+
+**Open:** password policy and hashing implementation, session/token format, MFA, recovery flows, deletion/retention policy, and account-status state machine.
+
+**Administrator-assisted email changes**
+
+- Require an authenticated, eligible system administrator to verify their own current password.
+- Allow an authorized administrator to change the login email of an active or suspended user without verification through the new email address.
+- Handle pending-account email corrections through the invitation-correction workflow, invalidating the previous invitation and issuing a replacement.
+- Enforce the same email uniqueness and identity preservation requirements.
+
+**Security consequences**
+
+Both successful self-service and administrator-assisted email changes must atomically:
+
+- Update the login email and its normalized representation.
+- Preserve the user's immutable identifier and account status.
+- Revoke all existing login sessions belonging to the affected user.
+- Invalidate outstanding password-reset, email-change, and session-recovery credentials.
+- Record an appropriate security audit event.
+
+An unchanged email address must be treated as a no-op without unnecessary credential invalidation.
+
+After a successful email change, the affected user must authenticate again using the new email address.
+
+Email-change verification and abuse-prevention settings must be configurable where supported by the application.
 
 ## 4. Two authorization scopes
 

@@ -304,6 +304,43 @@ authentication maintenance command (`restling-admin cleanup-auth`).
 Credential validity is enforced independently of cleanup
 execution.
 
+### Email address management
+
+Restling Server supports verified self-service email changes and administrator-assisted email changes while preserving the user's immutable account identifier.
+
+#### Self-service email changes
+
+- `POST /api/v1/users/me/email-change` — request verification of a new email address.
+- `POST /api/v1/auth/verify-email-change` — complete the email change using a one-time verification credential.
+- `DELETE /api/v1/users/me/email-change` — cancel outstanding email-change verification credentials.
+
+An authenticated user must provide their current password when requesting an email change.
+
+The existing login email and sessions remain valid until verification succeeds. Self-service email changes require configured SMTP delivery and a trusted application URL.
+
+#### Administrator-assisted email changes
+
+- `PATCH /api/v1/users/{user_id}/email` — immediately change an active or suspended user's login email.
+- `POST /api/v1/users/{user_id}/invitations/correct-email` — correct a pending user's email and replace the existing invitation.
+
+Administrator-assisted changes for active or suspended accounts require the administrator's current password.
+
+A successful change to an active or suspended account's login email revokes all existing login sessions and invalidates outstanding password-reset, email-change, and session-recovery credentials belonging to the affected user.
+
+The affected user must authenticate again using the new email address. The account identifier and account status remain unchanged.
+
+#### Email-change configuration
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `RESTLING_EMAIL_CHANGE_EXPIRY_MINUTES` | `30` | Email-change verification credential lifetime in minutes |
+| `RESTLING_EMAIL_CHANGE_COOLDOWN_SECONDS` | `60` | Minimum interval between successful verification credential issuances |
+| `RESTLING_EMAIL_CHANGE_HOURLY_LIMIT` | `5` | Maximum successful verification credential issuances per hour |
+| `RESTLING_EMAIL_CHANGE_SMTP_ATTEMPT_HOURLY_LIMIT` | `10` | Maximum SMTP delivery attempts per hour |
+
+All settings must be positive integers.
+
+Email-change operations enforce server-side authorization, email uniqueness, one-time credential validation, transactional consistency, and security auditing.
 
 ### Authentication maintenance and scheduled cleanup
 
