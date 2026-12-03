@@ -4600,3 +4600,83 @@ def cleanup_password_reset_attempts(
         )
 
         return len(attempt_ids)
+
+
+def cleanup_email_change_delivery_attempts(
+    session: Session,
+    *,
+    now: datetime,
+    batch_size: int,
+) -> int:
+    """Delete one bounded batch of obsolete email-change delivery attempts."""
+    if batch_size < 1:
+        raise ValueError("Cleanup batch size must be positive.")
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Cleanup time must be timezone-aware.")
+
+    cutoff = now - timedelta(hours=1)
+
+    with session.begin():
+        attempt_ids = session.scalars(
+            select(EmailChangeDeliveryAttempt.id)
+            .where(
+                EmailChangeDeliveryAttempt.created_at <= cutoff,
+            )
+            .order_by(EmailChangeDeliveryAttempt.id)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        if not attempt_ids:
+            return 0
+
+        session.execute(
+            delete(EmailChangeDeliveryAttempt).where(
+                EmailChangeDeliveryAttempt.id.in_(attempt_ids),
+            )
+        )
+
+        return len(attempt_ids)
+
+
+def cleanup_audit_logs(
+    session: Session,
+    *,
+    now: datetime,
+    retention_days: int,
+    batch_size: int,
+) -> int:
+    """Delete one bounded batch of audit records beyond retention."""
+    if retention_days < 1:
+        raise ValueError("Audit-log retention must be positive.")
+
+    if batch_size < 1:
+        raise ValueError("Cleanup batch size must be positive.")
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Cleanup time must be timezone-aware.")
+
+    cutoff = now - timedelta(days=retention_days)
+
+    with session.begin():
+        audit_ids = session.scalars(
+            select(AuditLog.id)
+            .where(
+                AuditLog.created_at <= cutoff,
+            )
+            .order_by(AuditLog.created_at, AuditLog.id)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+
+        if not audit_ids:
+            return 0
+
+        session.execute(
+            delete(AuditLog).where(
+                AuditLog.id.in_(audit_ids),
+            )
+        )
+
+        return len(audit_ids)

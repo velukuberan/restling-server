@@ -30,10 +30,13 @@ from restling_server.users.service import (
     AdministratorAlreadyInitializedError,
     InvitationNotAllowedError,
     bootstrap_administrator,
+    cleanup_audit_logs,
+    cleanup_email_change_delivery_attempts,
     cleanup_expired_access_tokens,
     cleanup_inactive_sessions,
     cleanup_one_time_tokens,
     cleanup_password_reset_attempts,
+    cleanup_session_recovery_tokens,
 )
 
 
@@ -309,6 +312,23 @@ def main() -> None:
                         if deleted_count < batch_size:
                             break
 
+                    # Clean up historical session-recovery credentials.
+                    session_recovery_tokens_deleted = 0
+
+                    while True:
+                        with session_factory() as session:
+                            deleted_count = cleanup_session_recovery_tokens(
+                                session,
+                                now=now,
+                                retention_days=settings.session_recovery_token_retention_days,
+                                batch_size=batch_size,
+                            )
+
+                        session_recovery_tokens_deleted += deleted_count
+
+                        if deleted_count < batch_size:
+                            break
+
                     # Clean up expired access credentials.
                     access_deleted = 0
 
@@ -360,13 +380,52 @@ def main() -> None:
                         if deleted_count < batch_size:
                             break
 
-                    total_tokens_deleted = one_time_deleted + access_deleted
+                    # Clean up obsolete email-change delivery attempts.
+                    email_change_attempts_deleted = 0
 
-                    print(f"Authentication tokens deleted: {total_tokens_deleted}")
+                    while True:
+                        with session_factory() as session:
+                            deleted_count = cleanup_email_change_delivery_attempts(
+                                session,
+                                now=now,
+                                batch_size=batch_size,
+                            )
+
+                        email_change_attempts_deleted += deleted_count
+
+                        if deleted_count < batch_size:
+                            break
+
+                    # Clean up historical security audit records.
+                    audit_logs_deleted = 0
+
+                    while True:
+                        with session_factory() as session:
+                            deleted_count = cleanup_audit_logs(
+                                session,
+                                now=now,
+                                retention_days=settings.audit_log_retention_days,
+                                batch_size=batch_size,
+                            )
+
+                        audit_logs_deleted += deleted_count
+
+                        if deleted_count < batch_size:
+                            break
+
+                    print(f"One-time tokens deleted: {one_time_deleted}")
+                    print(
+                        f"Session-recovery tokens deleted: {session_recovery_tokens_deleted}"
+                    )
+                    print(f"Expired access tokens deleted: {access_deleted}")
                     print(f"Inactive sessions deleted: {sessions_deleted}")
                     print(
                         f"Password-recovery attempts deleted: {recovery_attempts_deleted}"
                     )
+                    print(
+                        f"Email-change delivery attempts deleted: {email_change_attempts_deleted}"
+                    )
+                    print(f"Audit logs deleted: {audit_logs_deleted}")
 
                 finally:
                     lock_connection.scalar(text("SELECT pg_advisory_unlock(723941, 3)"))
