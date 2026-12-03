@@ -93,3 +93,42 @@ Resume this item after completing:
 Re-evaluate AC-20, AC-21, and AC-22 against the original RS-003 requirements.
 
 Complete appropriate unit, PostgreSQL integration, API, concurrency, and deployment validation before marking this item as completed.
+
+## DW-002 — Administrator audit-log retrieval API
+
+**Status:** Deferred
+
+**Origin:** RS-003 final acceptance review
+
+**Finding:** F-10
+
+**Related acceptance criterion:** AC-23
+
+### Background
+
+Security audit records are persisted in PostgreSQL independently of account existence. However, the administrator-facing REST API for retrieving these records has not been implemented.
+
+### Reason for deferral
+
+Audit-log retrieval is a separate administrative capability and is not required for the existing authentication, account management, or session management workflows.
+
+Security-event recording and retention remain mandatory and are not included in this deferral.
+
+### Future implementation requirements
+
+- Implement `GET /api/v1/audit-logs`.
+- Restrict access to authorized system administrators.
+- Support paginated retrieval.
+- Preserve historical actor and target UUIDs.
+- Prevent exposure of credentials and sensitive metadata.
+- Provide read-only access.
+- Do not expose audit-log modification or selective deletion endpoints.
+- Preserve the existing configurable audit retention policy.
+
+### Implementation prerequisites
+
+Resume this item during a subsequent administrative feature milestone, after RS-003 remediation, Postman API validation, and initial frontend integration.
+
+### Completion criteria
+
+Verify administrator authorization, pagination, historical identity preservation, response safety, and read-only access through appropriate automated and integration tests.
