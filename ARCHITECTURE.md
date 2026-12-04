@@ -232,17 +232,47 @@ Outstanding user-management remediation and intentionally deferred functionality
 
 **Authoritative subsystem design:** [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md). Its role definitions, ownership boundaries, and outstanding decisions should not be duplicated in this top-level architecture.
 
+
+### Administrator lifecycle safeguard
+
+The server must preserve at least one authentication-eligible
+system administrator.
+
+For this safeguard, an authentication-eligible system
+administrator is an account that satisfies all of the following:
+
+- Has the `administrator` system role.
+- Has the `active` account status.
+- Does not require a mandatory password reset.
+
+Account suspension, permanent deletion, and independent mandatory
+password-reset enforcement must preserve this invariant.
+
+Future system-role demotion operations must enforce the same
+invariant before being introduced.
+
+The safeguard applies to administrator self-actions as well as
+actions against other administrators.
+
+Relevant account lifecycle operations must be serialized using
+the shared account-lifecycle locking mechanism. Eligibility checks
+and associated state changes must occur within the protected
+transaction.
+
+The users feature owns this safeguard and its enforcement.
+
 ### Account deletion and resource ownership
 
 Permanent account deletion is an administrator-only operation.
 The users feature owns account deletion, authentication
-invalidation, and the last-active-administrator safeguard.
+invalidation, and the last-authentication-eligible-administrator
+safeguard.
 
 The deletion operation must:
 
 - Serialize relevant administrator lifecycle operations.
 - Revalidate authentication after acquiring the required locks.
-- Preserve at least one active system administrator.
+- Preserve at least one authentication-eligible system administrator.
 - Atomically remove the account and its dependent
   authentication records.
 - Preserve historical security audit records.

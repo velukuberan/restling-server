@@ -20,6 +20,7 @@ The RS-003 user-management implementation establishes the server's identity and 
 - SMTP and manual account invitations.
 - Account activation and invitation replacement.
 - Account suspension, restoration, and permanent deletion.
+- Authentication-eligible-administrator protection.
 - User profile management.
 - Argon2id password hashing and password-policy enforcement.
 - Email-based authentication.
@@ -30,6 +31,7 @@ The RS-003 user-management implementation establishes the server's identity and 
 - Restricted session-limit recovery.
 - Authenticated password changes.
 - SMTP-based and administrator-assisted password recovery.
+- Independent mandatory password-reset enforcement.
 - Self-service email-address verification.
 - Administrative email-address management.
 - Password-recovery and email-change abuse protection.
@@ -39,15 +41,21 @@ The RS-003 user-management implementation establishes the server's identity and 
 
 ### Outstanding acceptance work
 
-The approved RS-003 remediation includes:
+The remaining approved RS-003 remediation includes:
 
-- Independent mandatory password-reset enforcement.
 - Additional security audit coverage.
 - Login password-verification timing mitigation.
 - Sensitive configuration and database diagnostic redaction.
 - Independent database readiness reporting.
 
-These requirements must not be treated as completed until their implementation and acceptance verification are complete.
+These requirements must not be treated as completed until their
+implementation and acceptance verification are complete.
+
+Implemented remediation remains subject to final RS-003
+acceptance verification.
+
+Detailed remediation status is maintained in
+[`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md).
 
 ### Deferred implementation
 

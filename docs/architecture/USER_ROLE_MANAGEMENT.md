@@ -210,7 +210,7 @@ Suspension must:
 - Invalidate applicable outstanding security credentials.
 - Preserve the account identifier and profile.
 - Preserve relevant historical security audit records.
-- Enforce the last-active-administrator safeguard.
+- Enforce the authentication-eligible-administrator safeguard.
 
 Account suspension and related security-state mutations must be atomic.
 
@@ -228,42 +228,120 @@ Restoration must preserve the account's existing identifier and applicable secur
 
 ### 3.9 Mandatory password reset
 
-**Status:** Approved remediation — F-07.
+**Status:** Implemented — F-07.
 
-An authorized system administrator must be able to require a password reset independently of account suspension and restoration.
+An authorized system administrator may require a password reset
+independently of account suspension and restoration.
+
+The operation is exposed through:
+
+`POST /api/v1/users/{user_id}/require-password-reset`
+
+Active and suspended accounts are eligible for mandatory password
+reset. Pending accounts must complete account activation instead.
 
 The mandatory-reset operation must:
 
+- Revalidate administrator authentication and authorization after
+  acquiring the required concurrency locks.
 - Set the password-reset-required flag.
-- Preserve the account's lifecycle status.
-- Revoke existing login sessions and applicable outstanding recovery credentials.
-- Record the corresponding security audit event.
-- Apply relevant account eligibility and administrative safeguards.
+- Preserve the account's lifecycle status and existing password hash.
+- Revoke all existing non-revoked login sessions and invalidate
+  their authentication credentials.
+- Revoke outstanding password-reset, email-change, and
+  session-recovery credentials.
+- Preserve previously consumed and revoked credentials and their
+  historical lifecycle information.
+- Preserve unrelated accounts and their credentials.
+- Enforce the authentication-eligible-administrator safeguard.
+- Record the `user.password_reset_required` security audit event.
 - Perform the related mutations atomically.
 
-An active account subject to mandatory password reset must not receive ordinary login credentials until password recovery has been completed successfully.
+Login sessions revoked by this operation use the revocation reason
+`password_reset_required`.
 
-After successful password verification, login must return the established password-reset-required restriction.
+An administrator may require their own password reset only when
+another authentication-eligible system administrator remains.
 
-Incorrect passwords, unknown accounts, pending accounts, and suspended accounts must continue to follow the appropriate non-enumerating authentication-failure behavior.
+The operation is idempotent. Repeated authorized requests against
+an account already requiring password reset must not repeat
+credential invalidation, revoke newly issued recovery credentials,
+or create duplicate successful enforcement audit events.
 
-The existing administrator-assisted password-reset-link issuance workflow remains distinct from imposing a mandatory password reset.
+Successful enforcement, including an authorized idempotent request,
+returns HTTP `204 No Content`.
 
-Issuing a reset link alone must not implicitly impose the mandatory-reset restriction or revoke otherwise valid sessions.
+The operation does not issue a password-reset credential and does
+not depend on SMTP or public application URL configuration.
 
-### 3.10 Last-active-administrator safeguard
+An active account subject to mandatory password reset must not
+receive ordinary login credentials or session-recovery credentials
+until password recovery has been completed successfully.
 
-The server must preserve at least one active system administrator.
+After successful password verification and active-account
+validation, login returns HTTP `403 Forbidden` with the error code
+`PASSWORD_RESET_REQUIRED`.
 
-Operations that would remove the last active administrator through suspension, deletion, or future role demotion must be rejected.
+Incorrect passwords, unknown accounts, pending accounts, and
+suspended accounts continue to receive the generic authentication
+failure response.
 
-The safeguard applies to administrative self-actions as well as actions against other administrators.
+The administrator-assisted password-reset-link issuance workflow
+remains distinct from imposing a mandatory password reset.
 
-Concurrent administrative lifecycle operations must not collectively bypass the safeguard.
+Issuing a reset link alone must not implicitly impose the
+mandatory-reset restriction or revoke otherwise valid sessions.
 
-Suspension and deletion safeguards are implemented. Future system-role demotion operations must enforce the same invariant before being introduced.
+Successful password recovery clears the password-reset-required
+flag without changing the account's lifecycle status or
+reactivating previously revoked sessions and credentials.
 
-General administrator provisioning, promotion, and demotion workflows remain outside the currently implemented scope unless explicitly supported by an existing authorized operation.
+### 3.10 Authentication-eligible-administrator safeguard
+
+The server must preserve at least one authentication-eligible
+system administrator.
+
+An authentication-eligible administrator is an account that:
+
+- Has the `administrator` system role.
+- Has the `active` account status.
+- Does not require a mandatory password reset.
+
+Operations that would remove the last authentication-eligible
+administrator through suspension, permanent deletion, mandatory
+password-reset enforcement, or future role demotion must be
+rejected.
+
+The safeguard applies to administrative self-actions as well as
+actions against other administrators.
+
+Concurrent administrative lifecycle operations must not
+collectively bypass the safeguard.
+
+Suspension, permanent deletion, and mandatory password-reset
+enforcement use a shared account-lifecycle locking mechanism
+and administrator eligibility safeguard.
+
+An administrator who is already suspended or subject to mandatory
+password reset does not count toward the minimum required number
+of authentication-eligible administrators.
+
+A mandatory password-reset request rejected by this safeguard
+returns HTTP `409 Conflict` with the error code
+`LAST_ADMINISTRATOR`.
+
+The rejected operation records a
+`user.password_reset_required.denied` audit event with the reason
+`last_administrator` after the rejected mutation transaction
+has been rolled back.
+
+Suspension, permanent deletion, and mandatory password-reset
+safeguards are implemented. Future system-role demotion operations
+must enforce the same invariant before being introduced.
+
+General administrator provisioning, promotion, and demotion
+workflows remain outside the currently implemented scope unless
+explicitly supported by an existing authorized operation.
 
 ### 3.11 Permanent account deletion
 
@@ -275,7 +353,7 @@ Pending, active, and suspended accounts may be deleted, subject to applicable sa
 
 Suspension is not a prerequisite for deletion.
 
-An administrator may delete their own account only when the last-active-administrator invariant and other applicable deletion requirements remain satisfied.
+An administrator may delete their own account only when the authentication-eligible-administrator invariant and other applicable deletion requirements remain satisfied.
 
 The deletion operation must:
 
@@ -532,7 +610,9 @@ Account restrictions that are disclosed to the client must be evaluated consiste
 
 Password-reset-required and active-session-limit responses must only be disclosed after successful password verification and appropriate account-state validation.
 
-The independent mandatory-password-reset restriction remains subject to F-07 remediation.
+The independent mandatory-password-reset restriction is implemented
+under F-07. It takes precedence over session-limit evaluation
+and session-recovery credential issuance.
 
 #### Login timing mitigation
 
@@ -1025,7 +1105,7 @@ Concurrency-sensitive operations include:
 
 - Initial administrator bootstrap.
 - Normalized email uniqueness.
-- Last-active-administrator protection.
+- Authentication-eligible-administrator protection.
 - Account activation and invitation replacement.
 - Login-session limits.
 - Refresh-token rotation.
@@ -1125,7 +1205,7 @@ User-management validation must cover:
 3. Normalized email uniqueness.
 4. Invitation expiration and replacement.
 5. Account suspension, restoration, and mandatory password-reset restrictions.
-6. Last-active-administrator protection.
+6. Authentication-eligible-administrator protection.
 7. Permanent account deletion and preservation of security history.
 8. Password policy and password hashing.
 9. Authenticated password changes.
@@ -1228,22 +1308,27 @@ Deferred functionality must not be represented as implemented.
 
 ### 15.3 Approved RS-003 remediation
 
-The following acceptance-review findings require approved remediation:
+The following acceptance-review findings are included in the
+approved RS-003 remediation scope:
 
-| Finding | Subject |
-| --- | --- |
-| F-07 | Independent mandatory password-reset operation and login restriction |
-| F-02 | Audit coverage for denied last-administrator suspension |
-| F-08 | Audit coverage for user-initiated session revocations |
-| F-09 | Missing account-creation, activation, and login audit events |
-| F-11 | Sensitive configuration-validation error redaction |
-| F-12 | Independent database-readiness endpoint |
-| F-13 | Login password-verification timing mitigation |
-| F-14 | Database statement-parameter redaction |
+| Finding | Subject | Status |
+| --- | --- | --- |
+| F-07 | Independent mandatory password-reset operation and login restriction | Implemented |
+| F-02 | Audit coverage for denied last-administrator suspension | Pending |
+| F-08 | Audit coverage for user-initiated session revocations | Pending |
+| F-09 | Missing account-creation, activation, and login audit events | Pending |
+| F-11 | Sensitive configuration-validation error redaction | Pending |
+| F-12 | Independent database-readiness endpoint | Pending |
+| F-13 | Login password-verification timing mitigation | Pending |
+| F-14 | Database statement-parameter redaction | Pending |
 
-These items remain subject to implementation, appropriate regression coverage, and acceptance verification.
+Pending remediation items remain subject to implementation,
+appropriate regression coverage, and acceptance verification.
 
-They are not additional future-feature design decisions.
+Implemented remediation items remain subject to the final
+RS-003 acceptance verification.
+
+These items are not additional future-feature design decisions.
 
 ## 16. Implementation sequence and change control
 
@@ -1329,7 +1414,23 @@ Missing audit coverage identified during the RS-003 acceptance review remains su
 - F-02: Denied last-administrator suspension.
 - F-08: Self-service session revocation events.
 - F-09: Account creation, activation, and login events.
-- F-07: Mandatory password-reset event.
+
+Mandatory password-reset audit coverage is implemented under
+F-07:
+
+- `user.password_reset_required`: Successful mandatory
+  password-reset enforcement, recorded atomically with the
+  associated account and credential mutations.
+- `user.password_reset_required.denied`: Enforcement rejected
+  by the last-administrator safeguard, recorded separately
+  after the rejected mutation transaction has been rolled back.
+
+Successful enforcement does not require additional event
+metadata. Denied enforcement records the reason
+`last_administrator`.
+
+Authorized idempotent enforcement requests do not create
+duplicate successful enforcement audit events.
 
 Exact event names and metadata contracts must remain consistent with their corresponding implementation and approved remediation decisions.
 

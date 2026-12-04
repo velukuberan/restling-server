@@ -234,6 +234,79 @@ def test_last_active_administrator_cannot_be_suspended(
         assert administrator.system_role == "administrator"
 
 
+def test_last_eligible_administrator_cannot_be_suspended(
+    test_engine: Engine,
+    suspension_accounts: tuple[UUID, UUID],
+) -> None:
+    """Administrators requiring password reset do not satisfy the safeguard."""
+    administrator_id, user_id = suspension_accounts
+
+    with Session(test_engine) as session:
+        with session.begin():
+            second_administrator = session.get(User, user_id)
+
+            assert second_administrator is not None
+
+            second_administrator.system_role = "administrator"
+            second_administrator.password_reset_required = True
+
+    with Session(test_engine) as session:
+        with pytest.raises(LastAdministratorError):
+            suspend_user(
+                session,
+                actor_id=administrator_id,
+                user_id=administrator_id,
+            )
+
+    with Session(test_engine) as session:
+        administrator = session.get(User, administrator_id)
+        second_administrator = session.get(User, user_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+        assert administrator.password_reset_required is False
+
+        assert second_administrator is not None
+        assert second_administrator.status == "active"
+        assert second_administrator.password_reset_required is True
+
+
+def test_administrator_requiring_password_reset_can_be_suspended(
+    test_engine: Engine,
+    suspension_accounts: tuple[UUID, UUID],
+) -> None:
+    """Suspending an already restricted administrator preserves eligibility."""
+    administrator_id, user_id = suspension_accounts
+
+    with Session(test_engine) as session:
+        with session.begin():
+            second_administrator = session.get(User, user_id)
+
+            assert second_administrator is not None
+
+            second_administrator.system_role = "administrator"
+            second_administrator.password_reset_required = True
+
+    with Session(test_engine) as session:
+        suspend_user(
+            session,
+            actor_id=administrator_id,
+            user_id=user_id,
+        )
+
+    with Session(test_engine) as session:
+        administrator = session.get(User, administrator_id)
+        second_administrator = session.get(User, user_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+        assert administrator.password_reset_required is False
+
+        assert second_administrator is not None
+        assert second_administrator.status == "suspended"
+        assert second_administrator.password_reset_required is True
+
+
 def test_suspended_administrator_cannot_suspend_user(
     test_engine: Engine,
     suspension_accounts: tuple[UUID, UUID],

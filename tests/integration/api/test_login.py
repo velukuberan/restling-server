@@ -1,5 +1,6 @@
 """HTTP integration tests for password login."""
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ def create_test_user(
     email: str,
     password: str,
     status: str = "active",
+    password_reset_required: bool = False,
 ) -> None:
     """Persist a test account with genuine password hashing."""
     with Session(engine) as session:
@@ -25,6 +27,7 @@ def create_test_user(
             status=status,
             system_role="user",
             password_hash=(hash_password(password) if status != "pending" else None),
+            password_reset_required=password_reset_required,
         )
 
         session.add(user)
@@ -263,3 +266,98 @@ def test_login_validates_request_body(
     )
 
     assert unsupported_field.status_code == 422
+
+
+@pytest.mark.parametrize(
+    (
+        "status",
+        "password_reset_required",
+        "correct_password",
+        "expected_status",
+        "expected_code",
+        "expected_message",
+    ),
+    [
+        (
+            "active",
+            True,
+            True,
+            403,
+            "PASSWORD_RESET_REQUIRED",
+            "Password reset is required before login.",
+        ),
+        (
+            "active",
+            True,
+            False,
+            401,
+            "INVALID_CREDENTIALS",
+            "Invalid email address or password.",
+        ),
+        (
+            "suspended",
+            True,
+            True,
+            401,
+            "INVALID_CREDENTIALS",
+            "Invalid email address or password.",
+        ),
+        (
+            "suspended",
+            True,
+            False,
+            401,
+            "INVALID_CREDENTIALS",
+            "Invalid email address or password.",
+        ),
+        (
+            "suspended",
+            False,
+            True,
+            401,
+            "INVALID_CREDENTIALS",
+            "Invalid email address or password.",
+        ),
+    ],
+)
+def test_login_preserves_account_restriction_response_contract(
+    api_client: TestClient,
+    test_engine: Engine,
+    status: str,
+    password_reset_required: bool,
+    correct_password: bool,
+    expected_status: int,
+    expected_code: str,
+    expected_message: str,
+) -> None:
+    """Account restrictions must not disclose information prematurely."""
+    email = f"restricted-login-{uuid7().hex}@example.com"
+    password = "A secure restricted login passphrase #8472"
+
+    create_test_user(
+        test_engine,
+        email=email,
+        password=password,
+        status=status,
+        password_reset_required=password_reset_required,
+    )
+
+    response = api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": email,
+            "password": (
+                password if correct_password else "An incorrect passphrase #9382"
+            ),
+        },
+    )
+
+    assert response.status_code == expected_status
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "error": {
+            "code": expected_code,
+            "message": expected_message,
+        }
+    }
