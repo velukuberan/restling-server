@@ -2546,6 +2546,17 @@ def logout_session(
         login_session.revoked_at = now
         login_session.revocation_reason = "logout"
 
+        session.add(
+            AuditLog(
+                actor_user_id=login_session.user_id,
+                target_user_id=login_session.user_id,
+                action="user.session.logout",
+                event_metadata={
+                    "session_id": str(login_session.id),
+                },
+            )
+        )
+
         session.flush()
 
 
@@ -3290,6 +3301,17 @@ def revoke_user_session(
         target.revoked_at = now
         target.revocation_reason = "user_revoked"
 
+        session.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                action="user.session.revoked",
+                event_metadata={
+                    "session_id": str(target.id),
+                },
+            )
+        )
+
         session.flush()
 
 
@@ -3364,6 +3386,18 @@ def revoke_other_sessions(
             other.refresh_token_hash = None
             other.revoked_at = now
             other.revocation_reason = "user_revoked"
+
+        if other_sessions:
+            session.add(
+                AuditLog(
+                    actor_user_id=user.id,
+                    target_user_id=user.id,
+                    action="user.sessions.others_revoked",
+                    event_metadata={
+                        "revoked_count": len(other_sessions),
+                    },
+                )
+            )
 
         session.flush()
 

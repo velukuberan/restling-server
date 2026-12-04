@@ -1,11 +1,13 @@
 """HTTP integration tests for token refresh and logout."""
 
+from uuid import UUID
+
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
 
-from restling_server.users.models import User
+from restling_server.users.models import AuditLog, LoginSession, User
 from restling_server.users.passwords import hash_password
 
 
@@ -115,8 +117,9 @@ def test_logout_revokes_session(
     api_client: TestClient,
     test_engine: Engine,
 ) -> None:
-    """Logout immediately invalidates access and refresh tokens."""
+    """Logout invalidates credentials and records a security audit."""
     login = login_test_user(api_client, test_engine)
+    session_id = UUID(login["session_id"])
 
     assert profile_status(api_client, login["access_token"]) == 200
 
@@ -135,7 +138,65 @@ def test_logout_revokes_session(
         "/api/v1/auth/refresh",
         json={"refresh_token": login["refresh_token"]},
     )
+
     assert refresh.status_code == 401
+
+    # Verify the committed session and audit state.
+    with Session(test_engine) as session:
+        stored = session.get(LoginSession, session_id)
+
+        assert stored is not None
+        assert stored.revoked_at is not None
+        assert stored.revocation_reason == "logout"
+        assert stored.refresh_token_hash is None
+
+        user_id = stored.user_id
+        original_revoked_at = stored.revoked_at
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.logout",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.actor_user_id == user_id
+        assert audit_event.target_user_id == user_id
+        assert audit_event.event_metadata == {
+            "session_id": str(session_id),
+        }
+        assert audit_event.created_at is not None
+
+    # Repeated logout must not create another audit event.
+    repeated_logout = api_client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {login['access_token']}"},
+    )
+
+    assert repeated_logout.status_code == 401
+    assert repeated_logout.headers["cache-control"] == "no-store"
+    assert repeated_logout.json()["error"]["code"] == "UNAUTHORIZED"
+
+    with Session(test_engine) as session:
+        stored = session.get(LoginSession, session_id)
+
+        assert stored is not None
+        assert stored.revoked_at == original_revoked_at
+        assert stored.revocation_reason == "logout"
+        assert stored.refresh_token_hash is None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.logout",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
 
 
 def test_logout_rejects_missing_or_invalid_token(

@@ -9,7 +9,7 @@ from sqlalchemy import Connection, Engine, delete, event, select
 from sqlalchemy.orm import Mapper, Session
 from uuid6 import uuid7
 
-from restling_server.users.models import LoginSession, User
+from restling_server.users.models import AuditLog, LoginSession, User
 from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
@@ -102,6 +102,9 @@ def test_list_user_sessions_returns_own_active_sessions(
             user_ids = select(User.id).where(User.normalized_email == email)
 
             connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
+            connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
             connection.execute(delete(User).where(User.normalized_email == email))
@@ -176,6 +179,9 @@ def test_list_user_sessions_excludes_other_users(
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(
                 User.normalized_email.in_([email_a, email_b])
+            )
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
             )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
@@ -256,7 +262,9 @@ def test_list_user_sessions_excludes_inactive_sessions(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -352,6 +360,24 @@ def test_revoke_user_session_revokes_owned_session(
             assert remaining is not None
             assert remaining.revoked_at is None
 
+            audit_events = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == revoked.user_id,
+                    AuditLog.action == "user.session.revoked",
+                )
+            ).all()
+
+            assert len(audit_events) == 1
+
+            audit_event = audit_events[0]
+
+            assert audit_event.actor_user_id == revoked.user_id
+            assert audit_event.target_user_id == revoked.user_id
+            assert audit_event.event_metadata == {
+                "session_id": str(other.session_id),
+            }
+            assert audit_event.created_at is not None
+
         with Session(test_engine) as session:
             results = list_user_sessions(
                 session,
@@ -365,7 +391,9 @@ def test_revoke_user_session_revokes_owned_session(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -440,6 +468,19 @@ def test_revoke_user_session_rejects_other_users_session(
             assert stored is not None
             assert stored.revoked_at is None
 
+            affected_user_ids = select(User.id).where(
+                User.normalized_email.in_([email_a, email_b])
+            )
+
+            audit_events = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id.in_(affected_user_ids),
+                    AuditLog.action == "user.session.revoked",
+                )
+            ).all()
+
+            assert audit_events == []
+
         with Session(test_engine) as session:
             authenticated = authenticate_access_token(
                 session,
@@ -452,7 +493,9 @@ def test_revoke_user_session_rejects_other_users_session(
             user_ids = select(User.id).where(
                 User.normalized_email.in_([email_a, email_b])
             )
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -520,10 +563,21 @@ def test_revoke_user_session_rejects_unknown_target(
             assert stored is not None
             assert stored.revoked_at is None
 
+            audit_events = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == stored.user_id,
+                    AuditLog.action == "user.session.revoked",
+                )
+            ).all()
+
+            assert audit_events == []
+
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -616,6 +670,15 @@ def test_revoke_user_session_accepts_inactive_target(
                 assert target.revoked_at is None
                 assert target.expires_at <= datetime.now(UTC)
 
+            audit_events = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == target.user_id,
+                    AuditLog.action == "user.session.revoked",
+                )
+            ).all()
+
+            assert audit_events == []
+
         # The requesting session must still authenticate.
         with Session(test_engine) as session:
             authenticated = authenticate_access_token(
@@ -627,7 +690,9 @@ def test_revoke_user_session_accepts_inactive_target(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -722,7 +787,9 @@ def test_revoke_other_sessions_preserves_current_session(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -813,7 +880,9 @@ def test_revoke_other_sessions_does_not_affect_other_users(
             user_ids = select(User.id).where(
                 User.normalized_email.in_([email_a, email_b])
             )
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -918,7 +987,9 @@ def test_revoke_other_sessions_rolls_back_on_failure(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -1042,7 +1113,9 @@ def test_concurrent_session_revocation_and_refresh(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -1097,6 +1170,19 @@ def test_revoke_user_session_can_revoke_current_session(
             assert stored.revocation_reason == "user_revoked"
             assert stored.refresh_token_hash is None
 
+            audit_events = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == stored.user_id,
+                    AuditLog.action == "user.session.revoked",
+                )
+            ).all()
+
+            assert len(audit_events) == 1
+            assert audit_events[0].actor_user_id == stored.user_id
+            assert audit_events[0].event_metadata == {
+                "session_id": str(current.session_id),
+            }
+
         with Session(test_engine) as session:
             with pytest.raises(InvalidCredentialsError):
                 authenticate_access_token(
@@ -1107,7 +1193,9 @@ def test_revoke_user_session_can_revoke_current_session(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -1288,7 +1376,9 @@ def test_session_history_retention_ordering_and_isolation(
             user_ids = select(User.id).where(
                 User.normalized_email.in_([email, other_email])
             )
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -1386,7 +1476,9 @@ def test_revoke_all_sessions_does_not_affect_other_users(
             user_ids = select(User.id).where(
                 User.normalized_email.in_([email_a, email_b])
             )
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
@@ -1491,8 +1583,195 @@ def test_revoke_all_sessions_rolls_back_on_failure(
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(User.normalized_email == email)
-
+            connection.execute(
+                delete(AuditLog).where(AuditLog.target_user_id.in_(user_ids))
+            )
             connection.execute(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
             connection.execute(delete(User).where(User.normalized_email == email))
+
+
+def test_revoke_user_session_rolls_back_when_audit_persistence_fails(
+    db_session: Session,
+) -> None:
+    """Failed audit persistence must preserve the selected session."""
+    email = f"revoke-audit-rollback-{uuid7().hex}@example.com"
+    password = "A secure revocation audit rollback passphrase #8472"
+
+    with db_session.begin():
+        user = User(
+            email=email,
+            normalized_email=email,
+            display_name="Revocation Audit Rollback User",
+            status="active",
+            system_role="user",
+            password_hash=hash_password(password),
+        )
+
+        db_session.add(user)
+        db_session.flush()
+
+        user_id = user.id
+
+    def create_login() -> LoginResult:
+        result = login_user(
+            db_session,
+            email=email,
+            password=password,
+            access_token_expiry_minutes=15,
+            refresh_session_expiry_days=7,
+            max_active_sessions=2,
+            session_recovery_expiry_minutes=5,
+        )
+
+        assert isinstance(result, LoginResult)
+
+        return result
+
+    current = create_login()
+    target = create_login()
+
+    def reject_audit_insert(
+        _mapper: Mapper[AuditLog],
+        _connection: Connection,
+        _target: AuditLog,
+    ) -> None:
+        raise RuntimeError("Simulated revocation audit persistence failure")
+
+    event.listen(
+        AuditLog,
+        "before_insert",
+        reject_audit_insert,
+    )
+
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match="Simulated revocation audit persistence failure",
+        ):
+            revoke_user_session(
+                db_session,
+                access_token=current.access_token,
+                target_session_id=target.session_id,
+            )
+    finally:
+        event.remove(
+            AuditLog,
+            "before_insert",
+            reject_audit_insert,
+        )
+
+    assert not db_session.in_transaction()
+
+    # Both sessions must remain unchanged and usable.
+    with db_session.begin():
+        for login in (current, target):
+            stored = db_session.get(
+                LoginSession,
+                login.session_id,
+            )
+
+            assert stored is not None
+            assert stored.revoked_at is None
+            assert stored.revocation_reason is None
+            assert stored.refresh_token_hash == hash_token(
+                login.refresh_token,
+            )
+
+            authenticated = authenticate_access_token(
+                db_session,
+                access_token=login.access_token,
+            )
+
+            assert authenticated.id == user_id
+
+        audit_events = db_session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert audit_events == []
+
+    # Retry without fault injection.
+    revoke_user_session(
+        db_session,
+        access_token=current.access_token,
+        target_session_id=target.session_id,
+    )
+
+    assert not db_session.in_transaction()
+
+    with db_session.begin():
+        stored = db_session.get(
+            LoginSession,
+            target.session_id,
+        )
+
+        assert stored is not None
+        assert stored.revoked_at is not None
+        assert stored.revocation_reason == "user_revoked"
+        assert stored.refresh_token_hash is None
+
+        original_revoked_at = stored.revoked_at
+
+        audit_events = db_session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.actor_user_id == user_id
+        assert audit_event.target_user_id == user_id
+        assert audit_event.event_metadata == {
+            "session_id": str(target.session_id),
+        }
+
+    # Repeated revocation must be an idempotent no-op.
+    revoke_user_session(
+        db_session,
+        access_token=current.access_token,
+        target_session_id=target.session_id,
+    )
+
+    assert not db_session.in_transaction()
+
+    with db_session.begin():
+        stored = db_session.get(
+            LoginSession,
+            target.session_id,
+        )
+
+        assert stored is not None
+        assert stored.revoked_at == original_revoked_at
+        assert stored.revocation_reason == "user_revoked"
+        assert stored.refresh_token_hash is None
+
+        audit_events = db_session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        authenticated = authenticate_access_token(
+            db_session,
+            access_token=current.access_token,
+        )
+
+        assert authenticated.id == user_id
+
+        with pytest.raises(InvalidCredentialsError):
+            authenticate_access_token(
+                db_session,
+                access_token=target.access_token,
+            )

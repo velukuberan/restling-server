@@ -4,11 +4,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
 
-from restling_server.users.models import LoginSession, User
+from restling_server.users.models import AuditLog, LoginSession, User
 from restling_server.users.passwords import hash_password
 
 
@@ -291,6 +291,40 @@ def test_delete_owned_session_preserves_history(
     assert deleted.status_code == 204
     assert deleted.content == b""
 
+    assert deleted.headers["cache-control"] == "no-store"
+
+    with Session(test_engine) as session:
+        stored = session.get(
+            LoginSession,
+            UUID(second["session_id"]),
+        )
+
+        assert stored is not None
+        assert stored.revoked_at is not None
+        assert stored.revocation_reason == "user_revoked"
+        assert stored.refresh_token_hash is None
+
+        user_id = stored.user_id
+        original_revoked_at = stored.revoked_at
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.actor_user_id == user_id
+        assert audit_event.target_user_id == user_id
+        assert audit_event.event_metadata == {
+            "session_id": second["session_id"],
+        }
+        assert audit_event.created_at is not None
+
     # The target credentials must immediately stop working.
     rejected = api_client.get(
         "/api/v1/users/me",
@@ -322,6 +356,29 @@ def test_delete_owned_session_preserves_history(
 
     assert repeated.status_code == 204
 
+    assert repeated.content == b""
+    assert repeated.headers["cache-control"] == "no-store"
+
+    with Session(test_engine) as session:
+        stored = session.get(
+            LoginSession,
+            UUID(second["session_id"]),
+        )
+
+        assert stored is not None
+        assert stored.revoked_at == original_revoked_at
+        assert stored.revocation_reason == "user_revoked"
+        assert stored.refresh_token_hash is None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
 
 def test_delete_session_rejects_unknown_target(
     api_client: TestClient,
@@ -337,6 +394,26 @@ def test_delete_session_rejects_unknown_target(
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+    assert response.headers["cache-control"] == "no-store"
+
+    with Session(test_engine) as session:
+        stored = session.get(
+            LoginSession,
+            UUID(login["session_id"]),
+        )
+
+        assert stored is not None
+        assert stored.revoked_at is None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == stored.user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert audit_events == []
 
 
 def test_delete_current_session_invalidates_access(
@@ -361,6 +438,153 @@ def test_delete_current_session_invalidates_access(
     )
 
     assert profile.status_code == 401
+
+    assert response.content == b""
+    assert response.headers["cache-control"] == "no-store"
+
+    with Session(test_engine) as session:
+        stored = session.get(
+            LoginSession,
+            UUID(login["session_id"]),
+        )
+
+        assert stored is not None
+        assert stored.revoked_at is not None
+        assert stored.revocation_reason == "user_revoked"
+        assert stored.refresh_token_hash is None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == stored.user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.actor_user_id == stored.user_id
+        assert audit_event.target_user_id == stored.user_id
+        assert audit_event.event_metadata == {
+            "session_id": login["session_id"],
+        }
+
+
+def test_delete_session_rejects_other_users_session(
+    api_client: TestClient,
+    test_engine: Engine,
+) -> None:
+    """Cross-account revocation cannot mutate sessions or create audits."""
+    first = create_login(api_client, test_engine)
+    second = create_login(api_client, test_engine)
+
+    first_headers = {
+        "Authorization": f"Bearer {first['access_token']}",
+    }
+    second_headers = {
+        "Authorization": f"Bearer {second['access_token']}",
+    }
+
+    response = api_client.delete(
+        f"/api/v1/users/me/sessions/{second['session_id']}",
+        headers=first_headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "SESSION_NOT_FOUND"
+    assert response.headers["cache-control"] == "no-store"
+
+    with Session(test_engine) as session:
+        first_session = session.get(
+            LoginSession,
+            UUID(first["session_id"]),
+        )
+        second_session = session.get(
+            LoginSession,
+            UUID(second["session_id"]),
+        )
+
+        assert first_session is not None
+        assert second_session is not None
+        assert first_session.revoked_at is None
+        assert second_session.revoked_at is None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id.in_(
+                    [
+                        first_session.user_id,
+                        second_session.user_id,
+                    ]
+                ),
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert audit_events == []
+
+    # Both accounts must retain their authenticated access.
+    for headers in (first_headers, second_headers):
+        profile = api_client.get(
+            "/api/v1/users/me",
+            headers=headers,
+        )
+
+        assert profile.status_code == 200
+
+
+def test_delete_session_requires_authentication(
+    api_client: TestClient,
+    test_engine: Engine,
+) -> None:
+    """Invalid credentials cannot revoke sessions or create audits."""
+    login = create_login(api_client, test_engine)
+
+    url = f"/api/v1/users/me/sessions/{login['session_id']}"
+
+    for headers in (
+        {},
+        {"Authorization": "Bearer invalid-token"},
+    ):
+        response = api_client.delete(
+            url,
+            headers=headers,
+        )
+
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "UNAUTHORIZED"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["www-authenticate"] == "Bearer"
+
+    with Session(test_engine) as session:
+        stored = session.get(
+            LoginSession,
+            UUID(login["session_id"]),
+        )
+
+        assert stored is not None
+        assert stored.revoked_at is None
+        assert stored.revocation_reason is None
+        assert stored.refresh_token_hash is not None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == stored.user_id,
+                AuditLog.action == "user.session.revoked",
+            )
+        ).all()
+
+        assert audit_events == []
+
+    profile = api_client.get(
+        "/api/v1/users/me",
+        headers={
+            "Authorization": f"Bearer {login['access_token']}",
+        },
+    )
+
+    assert profile.status_code == 200
 
 
 def test_revoke_other_sessions_preserves_current(
