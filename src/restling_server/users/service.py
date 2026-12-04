@@ -3653,96 +3653,116 @@ def suspend_user(
     user_id: UUID,
 ) -> None:
     """Suspend an account and immediately revoke its login sessions."""
-    with session.begin():
-        # Serialize administrator lifecycle changes across workers.
-        # Future demotion/deletion operations must use this same lock.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
-            {
-                "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
-                "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
-            },
-        )
-
-        actor = session.get(User, actor_id)
-
-        if (
-            actor is None
-            or actor.system_role != "administrator"
-            or actor.status != "active"
-            or actor.password_reset_required
-        ):
-            raise UserSuspensionNotAllowedError(
-                "Administrator privileges are required."
+    try:
+        with session.begin():
+            # Serialize administrator lifecycle changes across workers.
+            # Future demotion operations must use this same lock.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
+                {
+                    "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
+                    "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
+                },
             )
 
-        # Lock the target account before changing its state.
-        user = session.scalar(select(User).where(User.id == user_id).with_for_update())
+            actor = session.get(User, actor_id)
 
-        if user is None or user.status != "active":
-            raise UserSuspensionNotAllowedError(
-                "Account is not eligible for suspension."
+            if (
+                actor is None
+                or actor.system_role != "administrator"
+                or actor.status != "active"
+                or actor.password_reset_required
+            ):
+                raise UserSuspensionNotAllowedError(
+                    "Administrator privileges are required."
+                )
+
+            # Lock the target account before changing its state.
+            user = session.scalar(
+                select(User).where(User.id == user_id).with_for_update()
             )
 
-        _ensure_administrator_remains(
-            session,
-            target=user,
-            error_message=(
-                "The last authentication-eligible administrator cannot be suspended."
-            ),
-        )
+            if user is None or user.status != "active":
+                raise UserSuspensionNotAllowedError(
+                    "Account is not eligible for suspension."
+                )
 
-        now = datetime.now(UTC)
-
-        # Lock sessions in a deterministic order.
-        login_sessions = session.scalars(
-            select(LoginSession)
-            .where(
-                LoginSession.user_id == user.id,
-                LoginSession.revoked_at.is_(None),
+            _ensure_administrator_remains(
+                session,
+                target=user,
+                error_message=(
+                    "The last authentication-eligible administrator "
+                    "cannot be suspended."
+                ),
             )
-            .order_by(LoginSession.id)
-            .with_for_update()
-        ).all()
 
-        for login_session in login_sessions:
-            login_session.refresh_token_hash = None
-            login_session.revoked_at = now
-            login_session.revocation_reason = "account_suspended"
+            now = datetime.now(UTC)
 
-        # Revoke outstanding email-change tokens on suspension.
-        pending_email_tokens = session.scalars(
-            select(OneTimeToken)
-            .where(
-                OneTimeToken.user_id == user.id,
-                OneTimeToken.purpose == "email_change",
-                OneTimeToken.consumed_at.is_(None),
-                OneTimeToken.revoked_at.is_(None),
+            # Lock sessions in a deterministic order.
+            login_sessions = session.scalars(
+                select(LoginSession)
+                .where(
+                    LoginSession.user_id == user.id,
+                    LoginSession.revoked_at.is_(None),
+                )
+                .order_by(LoginSession.id)
+                .with_for_update()
+            ).all()
+
+            for login_session in login_sessions:
+                login_session.refresh_token_hash = None
+                login_session.revoked_at = now
+                login_session.revocation_reason = "account_suspended"
+
+            # Revoke outstanding email-change tokens on suspension.
+            pending_email_tokens = session.scalars(
+                select(OneTimeToken)
+                .where(
+                    OneTimeToken.user_id == user.id,
+                    OneTimeToken.purpose == "email_change",
+                    OneTimeToken.consumed_at.is_(None),
+                    OneTimeToken.revoked_at.is_(None),
+                )
+                .order_by(OneTimeToken.id)
+                .with_for_update()
+            ).all()
+
+            for token in pending_email_tokens:
+                token.revoked_at = now
+
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=user.id,
+                now=now,
             )
-            .order_by(OneTimeToken.id)
-            .with_for_update()
-        ).all()
 
-        for token in pending_email_tokens:
-            token.revoked_at = now
+            user.status = "suspended"
 
-        _revoke_session_recovery_tokens(
-            session,
-            user_id=user.id,
-            now=now,
-        )
-
-        user.status = "suspended"
-
-        session.add(
-            AuditLog(
-                actor_user_id=actor_id,
-                target_user_id=user_id,
-                action="user.suspended",
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_id,
+                    target_user_id=user_id,
+                    action="user.suspended",
+                )
             )
-        )
 
-        session.flush()
+            session.flush()
+
+    except LastAdministratorError:
+        # Preserve the denial audit after the operation rolls back.
+        with session.begin():
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_id,
+                    target_user_id=user_id,
+                    action="user.suspension.denied",
+                    event_metadata={
+                        "reason": "last_administrator",
+                    },
+                )
+            )
+
+        raise
 
 
 def restore_user(

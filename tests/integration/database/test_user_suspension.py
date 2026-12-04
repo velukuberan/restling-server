@@ -215,7 +215,7 @@ def test_last_active_administrator_cannot_be_suspended(
     test_engine: Engine,
     suspension_accounts: tuple[UUID, UUID],
 ) -> None:
-    """The only active administrator must remain active."""
+    """Denied suspension preserves the administrator and records an audit."""
     administrator_id, _ = suspension_accounts
 
     with Session(test_engine) as session:
@@ -226,12 +226,39 @@ def test_last_active_administrator_cannot_be_suspended(
                 user_id=administrator_id,
             )
 
+        assert not session.in_transaction()
+
     with Session(test_engine) as session:
         administrator = session.get(User, administrator_id)
 
         assert administrator is not None
         assert administrator.status == "active"
         assert administrator.system_role == "administrator"
+        assert administrator.password_reset_required is False
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.action == "user.suspension.denied"
+        assert audit_event.actor_user_id == administrator_id
+        assert audit_event.target_user_id == administrator_id
+        assert audit_event.event_metadata == {
+            "reason": "last_administrator",
+        }
+        assert audit_event.created_at is not None
 
 
 def test_last_eligible_administrator_cannot_be_suspended(
@@ -269,6 +296,29 @@ def test_last_eligible_administrator_cannot_be_suspended(
         assert second_administrator is not None
         assert second_administrator.status == "active"
         assert second_administrator.password_reset_required is True
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.action == "user.suspension.denied"
+        assert audit_event.actor_user_id == administrator_id
+        assert audit_event.target_user_id == administrator_id
+        assert audit_event.event_metadata == {
+            "reason": "last_administrator",
+        }
 
 
 def test_administrator_requiring_password_reset_can_be_suspended(
@@ -692,3 +742,177 @@ def test_suspension_revokes_pending_email_change_tokens(
         ).all()
 
         assert len(events) == 1
+
+
+def test_denied_suspension_audit_failure_preserves_administrator(
+    test_engine: Engine,
+    suspension_accounts: tuple[UUID, UUID],
+) -> None:
+    """Failed denial-audit persistence must preserve account and credentials."""
+    administrator_id, _ = suspension_accounts
+
+    now = datetime.now(UTC)
+
+    raw_access_token = generate_token()
+    raw_refresh_token = generate_token()
+    refresh_hash = hash_token(raw_refresh_token)
+
+    with Session(test_engine) as session:
+        with session.begin():
+            administrator = session.get(User, administrator_id)
+
+            assert administrator is not None
+
+            original_password_hash = administrator.password_hash
+            original_updated_at = administrator.updated_at
+
+            login_session = LoginSession(
+                user_id=administrator_id,
+                refresh_token_hash=refresh_hash,
+                created_at=now,
+                expires_at=now + timedelta(days=7),
+            )
+
+            session.add(login_session)
+            session.flush()
+
+            session_id = login_session.id
+
+            session.add(
+                AccessToken(
+                    session_id=session_id,
+                    token_hash=hash_token(raw_access_token),
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=15),
+                )
+            )
+
+    # Confirm that the administrator's credential is usable.
+    with Session(test_engine) as session:
+        authenticated_user = authenticate_access_token(
+            session,
+            access_token=raw_access_token,
+        )
+
+        assert authenticated_user.id == administrator_id
+
+    def fail_after_flush(
+        _session: Session,
+        _flush_context: object,
+    ) -> None:
+        raise RuntimeError("Simulated suspension denial audit failure")
+
+    # Fail the separate denial-audit transaction.
+    with Session(test_engine) as session:
+        event.listen(
+            session,
+            "after_flush_postexec",
+            fail_after_flush,
+        )
+
+        try:
+            with pytest.raises(
+                RuntimeError,
+                match="Simulated suspension denial audit failure",
+            ):
+                suspend_user(
+                    session,
+                    actor_id=administrator_id,
+                    user_id=administrator_id,
+                )
+        finally:
+            event.remove(
+                session,
+                "after_flush_postexec",
+                fail_after_flush,
+            )
+
+        assert not session.in_transaction()
+
+    # Verify that neither account nor credential state was changed.
+    with Session(test_engine) as session:
+        administrator = session.get(User, administrator_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+        assert administrator.system_role == "administrator"
+        assert administrator.password_reset_required is False
+        assert administrator.password_hash == original_password_hash
+        assert administrator.updated_at == original_updated_at
+
+        stored_session = session.get(LoginSession, session_id)
+
+        assert stored_session is not None
+        assert stored_session.revoked_at is None
+        assert stored_session.revocation_reason is None
+        assert stored_session.refresh_token_hash == refresh_hash
+
+        authenticated_user = authenticate_access_token(
+            session,
+            access_token=raw_access_token,
+        )
+
+        assert authenticated_user.id == administrator_id
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert audit_events == []
+
+    # Retry without fault injection.
+    with Session(test_engine) as session:
+        with pytest.raises(LastAdministratorError):
+            suspend_user(
+                session,
+                actor_id=administrator_id,
+                user_id=administrator_id,
+            )
+
+        assert not session.in_transaction()
+
+    # The retry must persist the denial audit without suspending the account.
+    with Session(test_engine) as session:
+        administrator = session.get(User, administrator_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+        assert administrator.password_reset_required is False
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.action == "user.suspension.denied"
+        assert audit_event.actor_user_id == administrator_id
+        assert audit_event.target_user_id == administrator_id
+        assert audit_event.event_metadata == {
+            "reason": "last_administrator",
+        }
+
+        authenticated_user = authenticate_access_token(
+            session,
+            access_token=raw_access_token,
+        )
+
+        assert authenticated_user.id == administrator_id

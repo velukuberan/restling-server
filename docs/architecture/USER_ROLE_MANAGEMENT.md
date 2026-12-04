@@ -1314,7 +1314,7 @@ approved RS-003 remediation scope:
 | Finding | Subject | Status |
 | --- | --- | --- |
 | F-07 | Independent mandatory password-reset operation and login restriction | Implemented |
-| F-02 | Audit coverage for denied last-administrator suspension | Pending |
+| F-02 | Audit coverage for denied last-administrator suspension | Implemented |
 | F-08 | Audit coverage for user-initiated session revocations | Pending |
 | F-09 | Missing account-creation, activation, and login audit events | Pending |
 | F-11 | Sensitive configuration-validation error redaction | Pending |
@@ -1411,9 +1411,30 @@ Not all agreed audit events are currently implemented.
 
 Missing audit coverage identified during the RS-003 acceptance review remains subject to approved remediation:
 
-- F-02: Denied last-administrator suspension.
 - F-08: Self-service session revocation events.
 - F-09: Account creation, activation, and login events.
+
+Denied last-administrator suspension audit coverage is
+implemented under F-02.
+
+The `user.suspension.denied` audit event records suspension
+attempts rejected by the authentication-eligible-administrator
+safeguard.
+
+The event records the initiating administrator, the target
+account, and the metadata reason `last_administrator`.
+
+The denial audit must be persisted in a separate transaction
+after the rejected suspension transaction has been rolled back.
+
+Denied suspension must preserve the existing account state
+and authentication credentials.
+
+Authorization failures and other suspension eligibility
+failures must not generate this safeguard-specific audit event.
+
+Denial-audit persistence failures must propagate without
+changing the target account or its authentication credentials.
 
 Mandatory password-reset audit coverage is implemented under
 F-07:

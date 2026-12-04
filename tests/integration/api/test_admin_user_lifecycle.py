@@ -136,9 +136,12 @@ def test_administrator_suspends_active_user(
 
 def test_regular_user_cannot_suspend_account(
     api_client: TestClient,
+    test_engine: Engine,
     accounts: dict[str, str],
 ) -> None:
-    """Ordinary users cannot perform administrator suspension."""
+    """Ordinary users cannot suspend accounts or trigger safeguard audits."""
+    administrator_id = UUID(accounts["administrator_id"])
+
     response = suspend(
         api_client,
         accounts["administrator_id"],
@@ -147,6 +150,26 @@ def test_regular_user_cannot_suspend_account(
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    with Session(test_engine) as session:
+        administrator = session.get(User, administrator_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert audit_events == []
 
 
 @pytest.mark.parametrize("token", [None, "invalid-token"])
@@ -167,12 +190,32 @@ def test_suspension_requires_authentication(
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
 
+@pytest.mark.parametrize(
+    "other_administrator_restricted",
+    [False, True],
+)
 def test_last_administrator_cannot_be_suspended(
     api_client: TestClient,
     test_engine: Engine,
     accounts: dict[str, str],
+    other_administrator_restricted: bool,
 ) -> None:
-    """The system must preserve its last active administrator."""
+    """Denied suspension preserves administrator access and records an audit."""
+    administrator_id = UUID(accounts["administrator_id"])
+
+    if other_administrator_restricted:
+        with Session(test_engine) as session:
+            with session.begin():
+                second_administrator = session.get(
+                    User,
+                    UUID(accounts["user_id"]),
+                )
+
+                assert second_administrator is not None
+
+                second_administrator.system_role = "administrator"
+                second_administrator.password_reset_required = True
+
     response = suspend(
         api_client,
         accounts["administrator_id"],
@@ -180,16 +223,70 @@ def test_last_administrator_cannot_be_suspended(
     )
 
     assert response.status_code == 409
-    assert response.json()["error"]["code"] == "LAST_ADMINISTRATOR"
+    assert response.headers["cache-control"] == "no-store"
+
+    assert response.json() == {
+        "error": {
+            "code": "LAST_ADMINISTRATOR",
+            "message": (
+                "The last authentication-eligible administrator cannot be suspended."
+            ),
+        }
+    }
 
     with Session(test_engine) as session:
-        administrator = session.get(
-            User,
-            UUID(accounts["administrator_id"]),
-        )
+        administrator = session.get(User, administrator_id)
 
         assert administrator is not None
         assert administrator.status == "active"
+        assert administrator.system_role == "administrator"
+        assert administrator.password_reset_required is False
+
+        login_sessions = session.scalars(
+            select(LoginSession).where(
+                LoginSession.user_id == administrator_id,
+            )
+        ).all()
+
+        assert len(login_sessions) == 1
+
+        login_session = login_sessions[0]
+
+        assert login_session.revoked_at is None
+        assert login_session.revocation_reason is None
+        assert login_session.refresh_token_hash is not None
+
+        audit_events = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == administrator_id,
+                AuditLog.action.in_(
+                    [
+                        "user.suspended",
+                        "user.suspension.denied",
+                    ]
+                ),
+            )
+        ).all()
+
+        assert len(audit_events) == 1
+
+        audit_event = audit_events[0]
+
+        assert audit_event.action == "user.suspension.denied"
+        assert audit_event.actor_user_id == administrator_id
+        assert audit_event.target_user_id == administrator_id
+        assert audit_event.event_metadata == {
+            "reason": "last_administrator",
+        }
+        assert audit_event.created_at is not None
+
+    # Denied suspension must not invalidate administrator access.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers=auth(accounts["administrator_token"]),
+    )
+
+    assert profile_response.status_code == 200
 
 
 def test_suspended_user_cannot_be_suspended_again(
