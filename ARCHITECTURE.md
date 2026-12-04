@@ -1,8 +1,8 @@
 # Restling Server — Architecture
 
-**Status:** Initial architecture baseline (proposed for adoption)  
-**Repository:** `velukuberan/restling-server`  
-**Last reviewed:** 2026-11-04
+- **Status:** Adopted architecture baseline — actively maintained
+- **Repository:** `velukuberan/restling-server`
+- **Last reviewed:** 2026-12-04
 
 ## 1. Purpose and authority
 
@@ -13,7 +13,18 @@ synchronization.
 
 This document defines the intended **module boundaries, ownership, dependency rules, and execution model**. `TECHNICAL_REQUIREMENTS.md` defines selected technologies and capabilities; `CODING_STANDARDS.md` defines implementation and quality rules. This document does not itself approve an endpoint catalogue, data schema, authentication protocol, permission matrix, or sync conflict algorithm.
 
-The architecture is a starting baseline, not a commitment to implement all planned modules immediately. Introduce files and packages when the first real feature requires them.
+The architecture is an actively maintained baseline, not a commitment to implement all planned modules immediately. Introduce files and packages when the first real feature requires them.
+
+Account management and authentication have been implemented under RS-003. Projects, collections, environments, and synchronization remain future implementation milestones.
+
+### Supporting documentation
+
+- [`ARCHITECTURE_DECISION_RECORD.md`](ARCHITECTURE_DECISION_RECORD.md) records significant engineering decisions, their rationale, alternatives, and consequences.
+- [`DEFERRED_WORK.md`](DEFERRED_WORK.md) records intentionally postponed implementation and architectural refinement.
+- [`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md) defines operational acceptance and deployment verification procedures.
+- [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md) defines identity, account management, roles, and authorization policies.
+
+Supporting documents must remain consistent with the governing architecture and technical requirements. They must distinguish implemented behaviour, approved pending changes, and deferred functionality.
 
 ## 2. Architectural principles
 
@@ -52,40 +63,70 @@ The REST API is a server-facing interface; it is **not** the Restling client's H
 
 Use a **feature-oriented modular monolith**: one deployable FastAPI application and one primary PostgreSQL database, with internal feature boundaries. This is a structural preference, not a microservice design.
 
-The following is a **target layout**. Only create packages when needed. Paths are proposed because the current repository has not yet implemented source packages.
+The following is a representative architectural layout. The application infrastructure and users feature are implemented. Projects, collections, environments, and synchronization are planned feature boundaries and must be introduced only when their implementation requires them.
+
+This layout describes architectural ownership rather than an exhaustive inventory of every source file.
 
 ```text
 restling-server/
 ├── ARCHITECTURE.md
 ├── TECHNICAL_REQUIREMENTS.md
 ├── CODING_STANDARDS.md
+├── ARCHITECTURE_DECISION_RECORD.md
+├── DEFERRED_WORK.md
+├── OPERATIONAL_VALIDATION.md
+├── README.md
 ├── docs/
 │   └── architecture/
-│       └── USER_ROLE_MANAGEMENT.md # detailed identity, roles and authorization design
+│       └── USER_ROLE_MANAGEMENT.md
 ├── pyproject.toml
 ├── uv.lock
 ├── src/
 │   └── restling_server/
-│       ├── main.py                 # application construction and router registration
-│       ├── core/                   # cross-cutting configuration / shared infrastructure
+│       ├── main.py
+│       ├── core/
 │       │   ├── config.py
-│       │   └── database.py         # engine, session factory, request session lifecycle
-│       ├── users/                  # first feature: accounts, identity, authentication
-│       │   ├── routes.py           # FastAPI HTTP boundary
-│       │   ├── schemas.py          # HTTP request/response models
-│       │   ├── service.py          # use cases, rules, transaction ownership
-│       │   └── models.py           # SQLAlchemy mapping where this is useful
-│       ├── projects/               # project ownership, membership, scoped roles; add when needed
-│       ├── collections/            # add when implemented
-│       ├── environments/           # add when implemented
-│       └── sync/                   # add when implemented
-├── migrations/                     # Alembic environment and revisions
+│       │   ├── database.py
+│       │   ├── dependencies.py
+│       │   └── client_ip.py
+│       ├── users/
+│       │   ├── routes.py
+│       │   ├── schemas.py
+│       │   ├── service.py
+│       │   ├── models.py
+│       │   ├── dependencies.py
+│       │   ├── cli.py
+│       │   ├── invitations.py
+│       │   ├── password_recovery.py
+│       │   ├── email_change.py
+│       │   ├── passwords.py
+│       │   ├── tokens.py
+│       │   └── ...
+│       ├── projects/       # Planned
+│       ├── collections/    # Planned
+│       ├── environments/   # Planned
+│       └── sync/           # Planned
+├── migrations/
 └── tests/
     ├── unit/
     └── integration/
 ```
 
 Names such as `core`, `routes.py`, and `service.py` are conventions for clarity, **not** an instruction to create empty scaffolding or impose one service class per entity. Features may split responsibilities into additional files when the actual code warrants it. Do not add a shared `utils.py` or generic `BaseRepository` as a dumping ground.
+
+### Application module cohesion
+
+The application service layer represents an architectural responsibility rather than a requirement to maintain a single file named `service.py`.
+
+A feature may organize its application operations into multiple cohesive, responsibility-oriented modules when justified by concrete implementation requirements.
+
+Workflow orchestration, business invariants, authorization decisions, and transaction ownership remain responsibilities of the existing application layer. Do not introduce an additional orchestration or intermediary layer merely to coordinate application operations.
+
+Refactor modules based on functional cohesion and responsibility boundaries rather than arbitrary file-size limits.
+
+The agreed rationale is recorded in DEC-002 of [`ARCHITECTURE_DECISION_RECORD.md`](ARCHITECTURE_DECISION_RECORD.md).
+
+The current users-feature architectural refinement remains deferred under DW-003 in [`DEFERRED_WORK.md`](DEFERRED_WORK.md). The final internal module structure will be determined during that implementation.
 
 User identity and authentication initially belong to `users/`. Project ownership, membership, and project-role assignments belong to `projects/` when that feature is implemented. Authorization checks remain application-level rules of the operation being performed, using the responsible feature’s membership and scope decisions. Shared authorization behavior may be extracted only when concrete repeated use warrants it; do not precreate a dedicated permissions framework.
 
@@ -95,10 +136,11 @@ For the detailed user, role, and capability design, see [`docs/architecture/USER
 
 | Boundary | Owns | Must not own |
 | --- | --- | --- |
-| FastAPI HTTP layer (`routes.py`, `schemas.py`) | Parse/validate external input; resolve dependencies; call a use case; serialize results; map errors to HTTP | Business rules, raw SQL, transaction-policy decisions |
-| Application feature logic (`service.py` or equivalent) | Use-case orchestration; invariants; authorization decisions; transaction scope | HTTP-specific exceptions and response formatting; framework lifecycle |
-| Persistence code (`models.py`, feature query functions/classes as needed) | SQLAlchemy mappings, database access, queries, persistence constraints | HTTP contracts, authorization policy decisions, commits outside its contract |
-| Shared infrastructure (`core/`) | Configuration, engine/session creation, common technical facilities | Feature-specific business behavior or generic abstractions with no users |
+| FastAPI HTTP layer (`routes.py`, `schemas.py`) | Parse and validate external input; extract credentials; resolve dependencies; invoke application operations; serialize results; map errors to HTTP | Business rules, authorization policy decisions, feature-specific database queries, transaction-policy decisions |
+| CLI adapter (`cli.py`) | Argument parsing; interactive input; infrastructure initialization and dependency wiring; application operation invocation; terminal output and exit-status handling | Business rules, authorization policy decisions, feature-specific database queries, application transaction ownership |
+| Application feature logic (`service.py` or equivalent cohesive modules) | Use-case orchestration; business invariants; authorization decisions; transaction scope | HTTP-specific exceptions, HTTP response formatting, CLI argument parsing, terminal output, framework lifecycle |
+| Persistence code (`models.py`, feature query functions/classes as needed) | SQLAlchemy mappings, database access, queries, persistence constraints | HTTP or CLI contracts, authorization policy decisions, commits outside its contract |
+| Shared infrastructure (`core/`) | Configuration, engine/session creation, common technical facilities | Feature-specific business behaviour or generic abstractions with no users |
 | Alembic (`migrations/`) | Versioned database schema evolution | Starting application services or migrating implicitly on every request |
 
 **No mandatory repository interface or three-layer boilerplate:** A small feature may call a focused SQLAlchemy persistence function directly from its service. Introduce a dedicated repository class only if it provides meaningful cohesion or reuse. Regardless of the shape, keep SQLAlchemy session management and database query details from spreading into HTTP handlers and pure business rules.
@@ -108,13 +150,17 @@ Domain concepts may be represented by plain Python values/classes where that imp
 ## 6. Dependency direction and feature collaboration
 
 ```text
-FastAPI route / external adapter
+HTTP adapter       CLI adapter
+     |                  |
+     +--------+---------+
               |
               v
-      Feature use case / rules
+      Feature application
+       operations / rules
               |
               v
-     Feature persistence operations
+     Feature persistence
+          operations
               |
               v
       SQLAlchemy / PostgreSQL
@@ -124,7 +170,10 @@ This diagram describes **runtime invocation**, not permission to couple every la
 
 Rules:
 
-- HTTP handlers may import application logic and HTTP schemas, but must not contain database queries or business decisions.
+- External adapters, including HTTP handlers and CLI commands, may depend on application operations and their respective interface contracts but must not implement business decisions or execute feature-specific database queries.
+- External adapters may initialize and wire infrastructure dependencies where appropriate. Infrastructure initialization does not permit adapters to assume ownership of application transactions or feature-specific persistence operations.
+- Application operations should be reusable across external adapters where appropriate, without weakening adapter-specific security requirements.
+- Application modules must remain independent of HTTP and CLI presentation concerns.
 - Application code may depend on concrete persistence collaborators where simplicity warrants it; no interface is required simply to enable mocking.
 - Pure business-rule functions must not import FastAPI, Pydantic HTTP schemas, `HTTPException`, or SQLAlchemy session machinery.
 - Persistence code must not import FastAPI routes or depend on HTTP status codes.
@@ -175,7 +224,11 @@ Restling Server uses **role-based authorization with capabilities**, inspired by
 - **Isolation:** Test cross-user and cross-project denial, ownership controls, and privilege-escalation attempts.
 - **Secrets:** Environment secrets and credentials need a specific access, storage, encryption/key-management, and redaction policy before implementation. Permission to view environment metadata does not automatically grant access to secret values.
 
-Identity verification, authentication tokens/sessions, account recovery, and exact permission details remain separate design decisions.
+Identity verification, authentication, opaque access and refresh credentials, session management, and account recovery are implemented within the users feature under RS-003.
+
+The current implementation uses predefined system roles and application-level authorization checks. A generalized capability registry, project-scoped authorization, and resource-specific permission mappings remain future implementation concerns.
+
+Outstanding user-management remediation and intentionally deferred functionality must be tracked explicitly and must not be represented as implemented behaviour.
 
 **Authoritative subsystem design:** [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md). Its role definitions, ownership boundaries, and outstanding decisions should not be duplicated in this top-level architecture.
 
@@ -288,34 +341,81 @@ Restling Desktop's local SQLite mode is an independent implementation and is not
 
 ## 15. Incremental implementation sequence
 
-1. Establish minimal Python/FastAPI packaging, configuration, database integration, migration setup, and quality tooling.
-2. Implement user management and authentication with its own API and PostgreSQL tests; finalize identity and recovery requirements before choosing flows.
-3. Define authorization rules and resource ownership before implementing protected project/collection access.
-4. Implement projects and collections incrementally after their relationships and API contracts are agreed.
-5. Specify environment scope, resolution order, ownership, and secret handling before persistence/API design.
-6. Define sync API and conflict semantics before implementing synchronization.
+1. **Infrastructure and quality tooling — Implemented.** Establish Python/FastAPI packaging, configuration, database integration, migration setup, and quality tooling.
+2. **User management and authentication — Implemented; acceptance in progress.** Complete RS-003 remediation, automated regression testing, operational validation, API validation, and initial frontend integration.
+3. **Users-feature architectural refinement — Deferred.** Improve internal application cohesion and external adapter responsibility boundaries as agreed under DW-003.
+4. Define authorization rules and resource ownership before implementing protected project/collection access.
+5. Implement projects and collections incrementally after their relationships and API contracts are agreed.
+6. Specify environment scope, resolution order, ownership, and secret handling before persistence/API design.
+7. Define synchronization APIs and conflict semantics before implementing synchronization.
 
 Each increment adds only the packages and abstractions it needs, tests the relevant boundaries, and preserves the preceding contracts unless a deliberate design change is approved.
 
+Deferred implementation is tracked in [`DEFERRED_WORK.md`](DEFERRED_WORK.md).
+
+Operational acceptance procedures are defined in [`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md).
+
 ## 16. Open decisions and change control
 
-The initial architecture baseline predates the detailed RS-003 design agreements. Identity, authentication, session management, recovery, security auditing, and deployment safeguards have since been designed in the RS-003 discussion reference.
+The initial architecture baseline predates the detailed RS-003 design and implementation.
 
-Those agreed decisions govern the proposed RS-003 implementation subject to reconciliation with the authoritative repository documents. Implementation details explicitly marked as open in the RS-003 reference remain undecided.
+Identity verification, password policy and hashing, authentication credentials, session management, account recovery, account lifecycle management, security auditing, and authentication-data retention have since been designed and implemented within the users feature.
 
-Broader project-role and capability management, resource ownership, environment resolution, and synchronization design remain separate future implementation concerns.
+Implemented decisions must remain consistent with the governing documents and the authoritative user-management subsystem design.
 
-- Authentication protocol, password hashing library, recovery and verification flows.
-- Initial system and project roles are defined in `docs/architecture/USER_ROLE_MANAGEMENT.md`; exact capability details, project ownership cardinality, invitation lifecycle, and account/session workflows remain open.
-- Database tables and ownership relationships.
-- Project/collection/environment mapping, variable precedence, and visibility.
-- Synchronization payload/version format, conflict handling, offline semantics, and idempotency.
-- API routes, response envelopes, version identifier, pagination, and rate limits.
-- Deployment provider/topology, worker count, pool sizing, and monitoring tools.
+### Established decisions
+
+- Feature-oriented modular monolith.
+- Synchronous SQLAlchemy and PostgreSQL.
+- Application-owned transaction boundaries.
+- UUIDv7 identifiers for persisted application entities.
+- Email-based account identity.
+- Argon2id password hashing.
+- Opaque access and refresh credentials.
+- Refresh-token rotation and replay detection.
+- Administrator-controlled account provisioning.
+- SMTP-enabled and administrator-assisted manual account workflows.
+- Persistent authentication state.
+- Historical security audit records with independent retention.
+- External scheduling of authentication-data maintenance.
+- Cohesive application modules without additional architectural layers.
+
+Significant engineering decisions and their rationale are recorded in [`ARCHITECTURE_DECISION_RECORD.md`](ARCHITECTURE_DECISION_RECORD.md).
+
+### Remaining architectural and design decisions
+
+- Project-role capability mappings and resource-scoped authorization.
+- Project ownership cardinality and ownership-transfer rules.
+- Project membership and invitation lifecycle.
+- Project, collection, and environment data relationships.
+- Personal and shared resource visibility.
+- Environment-variable scope, precedence, resolution, and secret handling.
+- Synchronization payloads, versioning, conflict handling, offline semantics, deletion semantics, and idempotency.
+- Future API contracts, pagination, and compatibility requirements.
+- Deployment topology, worker count, connection pool sizing, and monitoring infrastructure.
+
+### Deferred implementation
+
+Explicitly deferred functionality and architectural refinement are tracked in [`DEFERRED_WORK.md`](DEFERRED_WORK.md).
+
+An agreed decision may remain unimplemented. Documentation must distinguish accepted architectural direction from current implementation behaviour.
+
+### Change control
 
 This architecture is a living baseline. As implementation reveals concrete requirements, update the relevant decision and documentation deliberately; do not preserve a design merely because it was written first. Avoid speculative redesign.
 
-Before changing documented module responsibilities, directory ownership, API contracts, or dependency direction, record **why** the change is needed, **which repository paths** it affects, **the architectural consequences**, and **the smallest compatible change**. Update this document alongside the implementation when an architectural decision actually changes.
+Before changing documented module responsibilities, directory ownership, API contracts, or dependency direction, record:
+
+- Why the change is needed.
+- Which repository paths it affects.
+- The architectural consequences.
+- The smallest compatible change.
+
+Update this document alongside the implementation when an architectural decision actually changes.
+
+Record significant new architectural decisions in `ARCHITECTURE_DECISION_RECORD.md`.
+
+Operational validation requirements and outstanding verification activities are maintained in `OPERATIONAL_VALIDATION.md`.
 
 ---
 
