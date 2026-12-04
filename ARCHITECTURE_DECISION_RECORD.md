@@ -11,7 +11,7 @@ This document complements the existing architecture and technical requirements. 
 | ID | Decision | Status |
 | --- | --- | --- |
 | DEC-001 | Mitigate account enumeration through login timing differences | Accepted — Pending implementation |
-
+| DEC-002 | Cohesive application modules without additional layers | Accepted — Implementation deferred |
 ---
 
 ## DEC-001 — Mitigate account enumeration through login timing differences
