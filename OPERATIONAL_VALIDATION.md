@@ -130,12 +130,21 @@ Perform these checks only against a disposable or dedicated validation environme
 - [ ] Temporarily interrupt PostgreSQL availability.
 - [ ] Verify that `/health` continues to report process liveness while the application remains running.
 - [ ] Verify that `/ready` returns HTTP 503.
-- [ ] Verify that readiness failure responses complete within the intended timeout.
+- [ ] Verify that readiness failure responses complete within the intended deployment-level probe deadline.
+- [ ] Verify the configured connection-establishment, pool-acquisition and readiness statement timeouts (defaults: 3, 3 and 2 seconds respectively).
+- [ ] Verify that both readiness outcomes return `Cache-Control: no-store`.
+- [ ] Verify that readiness probes do not change the timeout of subsequent application queries.
 - [ ] Verify that readiness responses do not expose database credentials or internal exception details.
 - [ ] Restore PostgreSQL availability.
 - [ ] Verify that `/ready` returns HTTP 200 again.
 - [ ] Verify that authenticated application operations recover successfully.
 - [ ] Verify that existing persisted authentication state remains consistent.
+
+The configured timeouts cover distinct operations, not the whole HTTP request.
+DNS, network stalls, pool pre-ping and transaction setup/cleanup may extend the
+response time. Configure an external HTTP probe deadline and an appropriate
+monitoring frequency. A successful readiness probe does not replace migration
+and schema validation.
 
 **Related finding:** F-12.
 

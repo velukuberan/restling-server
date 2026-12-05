@@ -136,7 +136,7 @@ Authentication-sensitive responses must use appropriate cache-control headers to
 
 Authentication and one-time credentials may be returned only through their explicitly authorized issuance or manual-delivery workflows. They must not be exposed through unrelated API responses or diagnostic output.
 
-The process-liveness endpoint `/health` remains outside the versioned feature API. A separate database-readiness endpoint, `/ready`, is required as part of the approved RS-003 remediation and remains pending implementation.
+The process-liveness endpoint `/health` remains outside the versioned feature API. The separate database-readiness endpoint `/ready` is implemented under F-12 and remains outside the versioned feature API. It checks PostgreSQL connectivity and basic SQL execution independently of `/health`, returning HTTP 200 or a sanitized HTTP 503 with non-cacheable responses.
 
 Implemented endpoint paths, request and response schemas, and validation constraints are documented through the generated OpenAPI specification and relevant feature documentation.
 

@@ -1331,7 +1331,7 @@ approved RS-003 remediation scope:
 | F-08 | Audit coverage for user-initiated session revocations | Implemented |
 | F-09 | Missing account-creation, activation, and login audit events | Implemented |
 | F-11 | Sensitive configuration-validation error redaction | Implemented |
-| F-12 | Independent database-readiness endpoint | Pending |
+| F-12 | Independent database-readiness endpoint | Implemented |
 | F-13 | Login password-verification timing mitigation | Pending |
 | F-14 | Database statement-parameter redaction | Pending |
 
@@ -1777,7 +1777,18 @@ Verify:
 - Trusted proxy and secure transport configuration.
 - Sensitive-information protection.
 
-The separate database-readiness endpoint remains subject to approved remediation under F-12.
+F-12 is implemented. The unauthenticated `/ready` endpoint uses the application-managed
+PostgreSQL engine independently of `/health`. A successful `SELECT 1` probe returns
+HTTP 200; connection, pool and SQL execution failures return a generic HTTP 503
+without raw database diagnostics. Both readiness responses prohibit caching.
+The probe releases its connection, and subsequent successful probes recover without
+an application restart. Readiness does not establish migration or schema consistency.
+
+Connection establishment and pool acquisition timeouts apply to the shared engine
+(defaults: three seconds each). The readiness transaction uses a local statement
+timeout (default: two seconds) that is reset when the transaction ends. These
+configurable limits are not an end-to-end HTTP deadline; operational probe deadlines
+and outage/recovery validation remain required.
 
 Operational validation procedures and deployment-specific checks are maintained in `OPERATIONAL_VALIDATION.md`.
 

@@ -30,6 +30,23 @@ class Settings(BaseSettings):
     postgres_host: str = "127.0.0.1"
     postgres_port: int = Field(default=5432, ge=1, le=65535)
 
+    database_connect_timeout_seconds: int = Field(
+        default=3,
+        ge=2,
+        validation_alias="RESTLING_DATABASE_CONNECT_TIMEOUT_SECONDS",
+    )
+    database_pool_timeout_seconds: int = Field(
+        default=3,
+        ge=1,
+        validation_alias="RESTLING_DATABASE_POOL_TIMEOUT_SECONDS",
+    )
+    database_readiness_timeout_seconds: int = Field(
+        default=2,
+        ge=1,
+        le=2147483,
+        validation_alias="RESTLING_DATABASE_READINESS_TIMEOUT_SECONDS",
+    )
+
     invitation_expiry_hours: int = Field(
         default=24,
         ge=1,

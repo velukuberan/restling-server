@@ -45,7 +45,6 @@ The remaining approved RS-003 remediation includes:
 
 - Login password-verification timing mitigation.
 - Database diagnostic redaction.
-- Independent database readiness reporting.
 
 These requirements must not be treated as completed until their
 implementation and acceptance verification are complete.
@@ -218,13 +217,14 @@ The development server is available at:
 | Resource | URL |
 | --- | --- |
 | Process health check | http://127.0.0.1:8000/health |
+| Database readiness check | http://127.0.0.1:8000/ready |
 | Interactive API documentation | http://127.0.0.1:8000/docs |
 | OpenAPI specification | http://127.0.0.1:8000/openapi.json |
 | Alternative API documentation | http://127.0.0.1:8000/redoc |
 
 The `/health` endpoint reports application process liveness. It does not establish database readiness.
 
-A separate `/ready` endpoint remains pending under the approved RS-003 remediation.
+The independent `/ready` endpoint verifies PostgreSQL connectivity and basic SQL execution.
 
 ### 8. Bootstrap the first administrator
 
@@ -400,6 +400,15 @@ inputs and report a generic configuration error.
 | `POSTGRES_DB` | `restling_dev` |
 | `POSTGRES_USER` | `restling` |
 | `POSTGRES_PASSWORD` | Deployment-specific secret |
+| `RESTLING_DATABASE_CONNECT_TIMEOUT_SECONDS` | `3` |
+| `RESTLING_DATABASE_POOL_TIMEOUT_SECONDS` | `3` |
+| `RESTLING_DATABASE_READINESS_TIMEOUT_SECONDS` | `2` |
+
+The connection establishment timeout must be at least two seconds (libpq minimum).
+Pool acquisition and readiness statement timeouts must be positive integers;
+the readiness timeout must not exceed 2,147,483 seconds (PostgreSQL's millisecond limit).
+Connection and pool timeouts apply to the shared engine, including CLI and migration
+connections. The statement timeout applies only within the readiness transaction.
 
 Use appropriately restricted database credentials for each environment.
 
@@ -1242,7 +1251,34 @@ GET /health
 
 Process liveness must not be interpreted as proof that PostgreSQL is reachable or that the deployment is ready to serve database-backed operations.
 
-A separate database-readiness endpoint is pending under approved RS-003 remediation.
+The independent database-readiness endpoint is available at:
+
+```text
+GET /ready
+```
+
+It requires no authentication. A successful probe returns HTTP 200:
+
+```json
+{"status": "ready", "service": "restling-server"}
+```
+
+An unavailable database returns HTTP 503:
+
+```json
+{"error": {"code": "DATABASE_UNAVAILABLE", "message": "Database is unavailable."}}
+```
+
+Both responses use `Cache-Control: no-store`. The probe uses the application-managed
+engine, executes `SELECT 1` with a transaction-local statement timeout, releases its
+connection and retries naturally on the next request. It does not validate migrations
+or schema consistency. Database exception details are not returned to the caller.
+
+Connection establishment, pool acquisition and readiness statement timeouts are
+configurable (defaults: 3, 3 and 2 seconds). These are separate limits, not a hard
+end-to-end HTTP deadline: network stalls, DNS, pool pre-ping and setup/cleanup may
+extend the response time. Configure deployment-level probe deadlines and monitoring
+frequency accordingly. See `OPERATIONAL_VALIDATION.md`.
 
 ### Operational verification
 
