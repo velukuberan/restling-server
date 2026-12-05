@@ -1,6 +1,6 @@
 # Restling Server — User and Role Management
 
-- **Status:** Adopted subsystem design — RS-003 implemented; acceptance in progress
+- **Status:** Adopted subsystem design — RS-003 development acceptance; integration and deployment verification pending
 - **Repository:** `velukuberan/restling-server`
 - **Document path:** `docs/architecture/USER_ROLE_MANAGEMENT.md`
 - **Last reviewed:** 2026-12-04
@@ -1349,8 +1349,8 @@ approved RS-003 remediation scope:
 | F-13 | Login password-verification timing mitigation | Implemented |
 | F-14 | Database statement-parameter redaction | Implemented |
 
-All approved remediation items are implemented and remain subject to
-final RS-003 acceptance verification.
+All approved remediation items are implemented and have passed automated
+regression validation and scoped local operational acceptance (section 15.4).
 
 These items are not additional future-feature design decisions.
 
@@ -1364,6 +1364,16 @@ three as intentionally deferred (AC-20–22 under DW-001). AC-23 acceptance
 covers event recording and retention, not the deferred DW-002 retrieval API.
 The baseline GitHub CI run passed 1,331 tests.
 
+A-04 local smoke testing on 2026-12-05 at revision
+`eb007258c9470846429bc4914a2c3a3d47b57d89` passed all six scoped scenarios,
+with additional successful SMTP password recovery. AC-28 and AC-30 are
+accepted within the development scope on the basis of this evidence and the
+verified regression suite. The final development classification is 27 accepted,
+zero partially accepted and three intentionally deferred (AC-20–22).
+The evidence and accepted limitations are recorded in section 7.1 of
+`OPERATIONAL_VALIDATION.md`. Approval of this record does not establish
+completion of comprehensive API, frontend or production validation.
+
 These classifications are not production certification or evidence that each
 live scenario has been executed. Apply the current approved requirements where
 original wording has been superseded. In particular, AC-06 protects the last
@@ -1373,8 +1383,8 @@ Future resource ownership and project authorization remain outside RS-003.
 
 A-01 observations A01-01, A01-02 and A01-03 are tracked in DW-003, DW-001 and
 DW-004 respectively. Integration scenario CIT-001 records client refresh-token
-coordination; it is not a server defect. Outstanding local operational checks
-and deployment-specific obligations remain in `OPERATIONAL_VALIDATION.md`.
+coordination; it is not a server defect. Outstanding operational checks and
+deployment-specific obligations remain in `OPERATIONAL_VALIDATION.md`.
 Reassess any newly established critical security, data-integrity or fundamental
 authentication defect before merge.
 

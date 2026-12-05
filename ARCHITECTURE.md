@@ -373,7 +373,7 @@ Restling Desktop's local SQLite mode is an independent implementation and is not
 ## 15. Incremental implementation sequence
 
 1. **Infrastructure and quality tooling — Implemented.** Establish Python/FastAPI packaging, configuration, database integration, migration setup, and quality tooling.
-2. **User management and authentication — Implemented; acceptance in progress.** Approved RS-003 remediation and its automated regression validation are complete. Complete remaining acceptance review, applicable operational validation, API validation, and initial frontend integration.
+2. **User management and authentication — Development acceptance.** Approved RS-003 remediation, automated regression validation and scoped local operational smoke testing are complete. Continue comprehensive API validation and initial frontend integration; track remaining operational and deployment-specific verification in `OPERATIONAL_VALIDATION.md`.
 3. **Users-feature architectural refinement — Deferred.** Improve internal application cohesion and external adapter responsibility boundaries as agreed under DW-003.
 4. Define authorization rules and resource ownership before implementing protected project/collection access.
 5. Implement projects and collections incrementally after their relationships and API contracts are agreed.

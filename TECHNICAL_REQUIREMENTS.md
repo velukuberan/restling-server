@@ -94,7 +94,7 @@ The RS-003 users feature provides:
 - Security audit recording and authentication-data retention.
 - Administrator CLI operations and authentication-data maintenance through an externally schedulable command.
 
-All eight approved RS-003 remediation findings are implemented. The users feature remains subject to final acceptance review, operational validation, and frontend integration.
+All eight approved RS-003 remediation findings are implemented. Automated regression and scoped local operational smoke tests passed. Comprehensive API validation, frontend integration and remaining operational and deployment-specific verification are outstanding.
 
 ### 6.2 Future capability areas
 

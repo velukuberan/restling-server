@@ -10,7 +10,7 @@ Restling Server is independent of the Restling client's HTTP request-execution e
 
 ## Project Status
 
-The RS-003 user-management implementation establishes the server's identity and authentication foundation. All eight approved remediation findings are implemented. Final acceptance, operational validation, and initial frontend integration remain in progress.
+The RS-003 user-management implementation establishes the server's identity and authentication foundation. All eight approved remediation findings are implemented and the scoped local operational smoke tests passed. Development acceptance covers 27 of 30 original criteria; three remain intentionally deferred. Comprehensive API validation, frontend integration and deployment verification remain outstanding.
 
 ### Implemented capabilities
 
@@ -44,8 +44,12 @@ The RS-003 user-management implementation establishes the server's identity and 
 ### Outstanding acceptance work
 
 All eight approved RS-003 remediation findings have been implemented.
-Final RS-003 acceptance verification, including operational validation,
-remains outstanding.
+The 1,331-test regression suite and six local operational smoke tests passed,
+with additional successful SMTP password recovery. Remaining operational
+checks and their development acceptance disposition are recorded in
+[`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md), section 7.1.
+Comprehensive API and frontend validation and production deployment verification
+remain outstanding.
 
 Detailed remediation status is maintained in
 [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md).
@@ -958,7 +962,7 @@ The request requires a valid administrator access token and does not require a r
 - Pending, active, and suspended accounts can be deleted.
 - Account suspension is not a prerequisite for deletion.
 - Ordinary users cannot delete their own or other accounts.
-- Administrators can delete their own accounts only when another active system administrator remains.
+- Administrators can delete their own accounts only when another authentication-eligible system administrator remains.
 - Concurrent lifecycle operations cannot remove the last authentication-eligible administrator.
 - Authentication is revalidated after acquiring the required account and session locks.
 
@@ -1380,7 +1384,7 @@ Restling Server evolves incrementally.
 
 The immediate priorities are:
 
-1. Complete the remaining RS-003 acceptance review and applicable local operational checks.
+1. Preserve the RS-003 development acceptance baseline and track outstanding operational verification.
 2. Preserve the verified automated regression baseline.
 3. Validate the complete user-management API through an API client.
 4. Continue initial frontend integration and record evidence in [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md).
