@@ -740,7 +740,20 @@ Retained expired and revoked session records may be exposed as permitted session
 
 Session history must distinguish the current session where applicable.
 
-User-initiated session revocations require the additional audit coverage approved under F-08.
+User-initiated session revocation audit coverage is implemented
+under F-08.
+
+Successful session revocations and their corresponding security
+audit records must be persisted within the same application
+transaction.
+
+Revoking other sessions preserves the current session and
+outstanding session-recovery credentials.
+
+Revoking all sessions includes the current session and invalidates
+outstanding session-recovery credentials.
+
+The audit event contracts are defined in Section 17.3.
 
 ### 10.10 Restricted session-limit recovery
 
@@ -1315,7 +1328,7 @@ approved RS-003 remediation scope:
 | --- | --- | --- |
 | F-07 | Independent mandatory password-reset operation and login restriction | Implemented |
 | F-02 | Audit coverage for denied last-administrator suspension | Implemented |
-| F-08 | Audit coverage for user-initiated session revocations | Pending |
+| F-08 | Audit coverage for user-initiated session revocations | Implemented |
 | F-09 | Missing account-creation, activation, and login audit events | Pending |
 | F-11 | Sensitive configuration-validation error redaction | Pending |
 | F-12 | Independent database-readiness endpoint | Pending |
@@ -1411,7 +1424,6 @@ Not all agreed audit events are currently implemented.
 
 Missing audit coverage identified during the RS-003 acceptance review remains subject to approved remediation:
 
-- F-08: Self-service session revocation events.
 - F-09: Account creation, activation, and login events.
 
 Denied last-administrator suspension audit coverage is
@@ -1452,6 +1464,58 @@ metadata. Denied enforcement records the reason
 
 Authorized idempotent enforcement requests do not create
 duplicate successful enforcement audit events.
+
+Self-service session revocation audit coverage is implemented
+under F-08:
+
+| Operation | Audit action | Event metadata |
+| --- | --- | --- |
+| Logout | `user.session.logout` | `session_id` |
+| Individual session revocation | `user.session.revoked` | `session_id` |
+| Revoke other sessions | `user.sessions.others_revoked` | `revoked_count` |
+| Revoke all sessions | `user.sessions.revoked` | `revoked_count`, `revoked_recovery_count` |
+
+For self-service revocation events, the authenticated user's
+identifier is recorded as both the actor and the target.
+
+Individual session revocation records the affected session
+identifier as a string.
+
+Bulk session revocation records one aggregate audit event per
+successful operation rather than one event per revoked session.
+
+The `revoked_count` metadata value records the number of login
+sessions revoked by the operation.
+
+The `revoked_recovery_count` metadata value records the number
+of previously unconsumed and non-revoked session-recovery
+credentials invalidated by the revoke-all-sessions operation.
+
+Revoking other sessions does not invalidate outstanding
+session-recovery credentials.
+
+Revoking an already-revoked or expired individual session and
+revoking other sessions when none are eligible are idempotent
+operations that do not generate additional audit events.
+
+Requests rejected because of invalid authentication, missing
+sessions, or session ownership restrictions must not generate
+successful session revocation audit events.
+
+Logout and revoke-all-sessions invalidate the requesting
+session. Repeated requests using the invalidated access
+credential must be rejected.
+
+Successful session revocation, applicable recovery-credential
+revocation, and audit persistence must occur within the same
+application transaction.
+
+Audit persistence failures must propagate and roll back all
+associated credential mutations.
+
+Session revocation audit metadata must not contain raw
+credentials, credential digests, passwords, or unrelated
+private account information.
 
 Exact event names and metadata contracts must remain consistent with their corresponding implementation and approved remediation decisions.
 

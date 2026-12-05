@@ -993,7 +993,15 @@ Audit records retain applicable historical actor and target identifiers independ
 
 Audit retention defaults to 365 days and is configurable.
 
-Additional audit coverage for account creation, activation, authentication, self-service session revocation, and denied last-administrator suspension remains subject to approved RS-003 remediation.
+Security audit coverage includes logout, individual self-service
+session revocation, revocation of other sessions, revocation of
+all sessions, and denied last-administrator suspension.
+
+Successful self-service session revocation audit records are
+persisted atomically with the corresponding credential mutations.
+
+Additional audit coverage for account creation, activation,
+and authentication remains subject to approved RS-003 remediation.
 
 A dedicated administrative audit-log retrieval API remains deferred under DW-002.
 

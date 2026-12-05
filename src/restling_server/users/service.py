@@ -3472,11 +3472,24 @@ def revoke_all_user_sessions(
             active_session.revoked_at = now
             active_session.revocation_reason = "user_revoked"
 
-        _revoke_session_recovery_tokens(
+        revoked_recovery_count = _revoke_session_recovery_tokens(
             session,
             user_id=user.id,
             now=now,
         )
+
+        if active_sessions or revoked_recovery_count:
+            session.add(
+                AuditLog(
+                    actor_user_id=user.id,
+                    target_user_id=user.id,
+                    action="user.sessions.revoked",
+                    event_metadata={
+                        "revoked_count": len(active_sessions),
+                        "revoked_recovery_count": revoked_recovery_count,
+                    },
+                )
+            )
 
         session.flush()
 
