@@ -7,6 +7,7 @@ from uuid import UUID
 
 from email_validator import EmailNotValidError, validate_email
 from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -166,7 +167,7 @@ def main() -> None:
 
         try:
             settings = Settings()  # pyright: ignore[reportCallIssue]
-        except ValidationError:
+        except (ValidationError, SettingsError):
             parser.error("Invalid or incomplete database configuration.")
 
         engine = None
@@ -204,7 +205,7 @@ def main() -> None:
 
         try:
             settings = Settings()  # pyright: ignore[reportCallIssue]
-        except ValidationError:
+        except (ValidationError, SettingsError):
             parser.error("Invalid or incomplete server configuration.")
 
         engine = None
@@ -272,7 +273,7 @@ def main() -> None:
     if args.command == "cleanup-auth":
         try:
             settings = Settings()  # pyright: ignore[reportCallIssue]
-        except ValidationError:
+        except (ValidationError, SettingsError):
             parser.error("Invalid or incomplete server configuration.")
 
         engine = None

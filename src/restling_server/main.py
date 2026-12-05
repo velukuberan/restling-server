@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from restling_server.core.config import Settings
+from restling_server.core.config import load_settings
 from restling_server.core.database import (
     create_database_engine,
     create_session_factory,
@@ -20,7 +20,7 @@ from restling_server.users.routes import users_router
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Initialize and release application database infrastructure."""
-    settings = Settings()  # pyright: ignore[reportCallIssue]
+    settings = load_settings()
 
     engine = create_database_engine(settings)
     app.state.settings = settings

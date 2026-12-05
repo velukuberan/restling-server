@@ -2,7 +2,7 @@
 
 from alembic import context
 
-from restling_server.core.config import Settings
+from restling_server.core.config import load_settings
 from restling_server.core.database import create_database_engine
 from restling_server.users.models import User
 
@@ -12,7 +12,7 @@ target_metadata = User.metadata
 
 def run_migrations_online() -> None:
     """Run migrations using the configured PostgreSQL engine."""
-    engine = create_database_engine(Settings())
+    engine = create_database_engine(load_settings())
 
     try:
         with engine.connect() as connection:

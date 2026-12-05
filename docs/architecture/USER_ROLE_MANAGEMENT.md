@@ -1330,7 +1330,7 @@ approved RS-003 remediation scope:
 | F-02 | Audit coverage for denied last-administrator suspension | Implemented |
 | F-08 | Audit coverage for user-initiated session revocations | Implemented |
 | F-09 | Missing account-creation, activation, and login audit events | Implemented |
-| F-11 | Sensitive configuration-validation error redaction | Pending |
+| F-11 | Sensitive configuration-validation error redaction | Implemented |
 | F-12 | Independent database-readiness endpoint | Pending |
 | F-13 | Login password-verification timing mitigation | Pending |
 | F-14 | Database statement-parameter redaction | Pending |
@@ -1746,7 +1746,19 @@ Configuration-validation errors must not unnecessarily expose sensitive input va
 
 Database diagnostic output must not unnecessarily expose bound SQL statement parameters.
 
-The approved remediation for these requirements is tracked under F-11 and F-14.
+F-11 is implemented: settings validation hides input values in rendered
+Pydantic errors. Application startup and online migrations use a shared
+configuration loader that rejects invalid configuration with a fixed diagnostic,
+without chaining the original validation or settings-source exception.
+Administrator CLI commands retain their generic configuration error messages
+and also handle settings-source errors.
+
+Structured validation errors and custom validation messages may still contain
+sensitive data. Operational entry points must not log or serialize raw validation
+exceptions, their structured details, or their original input values. Diagnostic
+systems that capture local variables require separate deployment safeguards.
+
+Database statement-parameter redaction remains pending under F-14.
 
 Database driver and server-side diagnostic output must also be handled appropriately. Statement-parameter redaction alone is not a universal guarantee that every database error is free of sensitive information.
 

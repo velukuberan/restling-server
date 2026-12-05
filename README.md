@@ -44,7 +44,7 @@ The RS-003 user-management implementation establishes the server's identity and 
 The remaining approved RS-003 remediation includes:
 
 - Login password-verification timing mitigation.
-- Sensitive configuration and database diagnostic redaction.
+- Database diagnostic redaction.
 - Independent database readiness reporting.
 
 These requirements must not be treated as completed until their
@@ -386,6 +386,10 @@ Detailed implementation and testing conventions are maintained in [`CODING_STAND
 Application configuration is loaded from environment variables and the configured local `.env` file.
 
 The canonical configuration example is [`.env.example`](.env.example).
+
+Invalid configuration prevents application startup, online migrations, and
+administrator CLI operations. Operational diagnostics omit raw configuration
+inputs and report a generic configuration error.
 
 ### Database configuration
 

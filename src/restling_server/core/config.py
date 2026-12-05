@@ -7,10 +7,11 @@ from pydantic import (
     EmailStr,
     Field,
     SecretStr,
+    ValidationError,
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 
 class Settings(BaseSettings):
@@ -19,6 +20,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     postgres_user: str = Field(min_length=1)
@@ -235,3 +237,18 @@ class Settings(BaseSettings):
             raise ValueError("SMTP authentication requires an encrypted connection.")
 
         return self
+
+
+def load_settings() -> Settings:
+    """Load operational settings without exposing validation inputs."""
+    try:
+        return Settings()  # pyright: ignore[reportCallIssue]
+    except (ValidationError, SettingsError):
+        pass
+
+    # Raise outside the handler so the original exception is not chained.
+    # Validation messages and structured error data may contain raw inputs.
+    raise RuntimeError(
+        "Invalid or incomplete server configuration. "
+        "Check environment variables and .env."
+    )
