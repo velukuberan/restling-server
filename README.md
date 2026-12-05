@@ -37,20 +37,15 @@ The RS-003 user-management implementation establishes the server's identity and 
 - Administrative email-address management.
 - Password-recovery and email-change abuse protection.
 - Security audit recording and retention.
+- SQLAlchemy bound statement-parameter redaction in the shared database engine.
 - Authentication-data maintenance through a dedicated administrator CLI.
 - Automated unit, API, CLI, and PostgreSQL integration tests.
 
 ### Outstanding acceptance work
 
-The remaining approved RS-003 remediation includes:
-
-- Database diagnostic redaction.
-
-These requirements must not be treated as completed until their
-implementation and acceptance verification are complete.
-
-Implemented remediation remains subject to final RS-003
-acceptance verification.
+All eight approved RS-003 remediation findings have been implemented.
+Final RS-003 acceptance verification, including operational validation,
+remains outstanding.
 
 Detailed remediation status is maintained in
 [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md).

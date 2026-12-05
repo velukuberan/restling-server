@@ -195,7 +195,9 @@ Local SMTP validation may use Mailpit or an equivalent controlled mail-testing s
 Use synthetic secrets when deliberately triggering failures.
 
 - [ ] Verify that configuration validation errors redact sensitive input.
-- [ ] Verify that SQLAlchemy diagnostic output hides bound statement parameters.
+- [ ] Verify that SQLAlchemy statement logs and rendered statement exceptions hide bound parameters, using synthetic values and a failure that does not echo them in the native driver error.
+- [ ] Verify that raw exception attributes, SQL literals, query results and captured local variables are not exposed by diagnostic systems.
+- [ ] Verify that PostgreSQL server-side logging is configured to avoid sensitive data disclosure.
 - [ ] Verify that PostgreSQL driver errors are handled without unnecessarily exposing sensitive account data.
 - [ ] Verify that HTTP error responses do not expose internal exceptions or tracebacks.
 - [ ] Verify that passwords, password hashes, authentication tokens, and token hashes are not inadvertently logged.

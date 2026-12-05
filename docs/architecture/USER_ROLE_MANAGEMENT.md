@@ -1340,13 +1340,10 @@ approved RS-003 remediation scope:
 | F-11 | Sensitive configuration-validation error redaction | Implemented |
 | F-12 | Independent database-readiness endpoint | Implemented |
 | F-13 | Login password-verification timing mitigation | Implemented |
-| F-14 | Database statement-parameter redaction | Pending |
+| F-14 | Database statement-parameter redaction | Implemented |
 
-Pending remediation items remain subject to implementation,
-appropriate regression coverage, and acceptance verification.
-
-Implemented remediation items remain subject to the final
-RS-003 acceptance verification.
+All approved remediation items are implemented and remain subject to
+final RS-003 acceptance verification.
 
 These items are not additional future-feature design decisions.
 
@@ -1765,7 +1762,17 @@ sensitive data. Operational entry points must not log or serialize raw validatio
 exceptions, their structured details, or their original input values. Diagnostic
 systems that capture local variables require separate deployment safeguards.
 
-Database statement-parameter redaction remains pending under F-14.
+F-14 is implemented: the shared engine factory unconditionally enables
+SQLAlchemy's `hide_parameters=True` for the application, administrator CLI,
+and online migrations. This hides bound parameter representations in SQLAlchemy
+statement logs and rendered statement exceptions while retaining SQL structure.
+It does not change query execution or transaction behavior.
+
+Raw exception attributes (including `.params` and `.orig`), driver messages,
+SQL literals, query result logging, server-side logs and local-variable capture
+are not sanitized by this setting. Do not log or serialize raw exception data,
+sensitive SQL literals or query results. Configure diagnostic systems and
+PostgreSQL logging separately to protect sensitive information.
 
 Database driver and server-side diagnostic output must also be handled appropriately. Statement-parameter redaction alone is not a universal guarantee that every database error is free of sensitive information.
 
