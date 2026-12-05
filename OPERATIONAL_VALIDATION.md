@@ -273,7 +273,7 @@ No particular monitoring platform is prescribed.
 
 ## 6. Frontend integration security validation
 
-Complete these checks when implementing credential-related frontend workflows.
+Complete these checks when implementing credential-related frontend workflows. Record complementary end-to-end client behaviour and evidence in [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md); the integration checklist does not replace these security checks.
 
 - [ ] Verify that activation, password-reset, and email-verification pages do not consume credentials through GET requests.
 - [ ] Verify an appropriate `Referrer-Policy` on credential-bearing pages.

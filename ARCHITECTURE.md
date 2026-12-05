@@ -22,6 +22,7 @@ Account management and authentication have been implemented under RS-003. Projec
 - [`ARCHITECTURE_DECISION_RECORD.md`](ARCHITECTURE_DECISION_RECORD.md) records significant engineering decisions, their rationale, alternatives, and consequences.
 - [`DEFERRED_WORK.md`](DEFERRED_WORK.md) records intentionally postponed implementation and architectural refinement.
 - [`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md) defines operational acceptance and deployment verification procedures.
+- [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md) records real-client integration acceptance scenarios.
 - [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md) defines identity, account management, roles, and authorization policies.
 
 Supporting documents must remain consistent with the governing architecture and technical requirements. They must distinguish implemented behaviour, approved pending changes, and deferred functionality.
@@ -372,7 +373,7 @@ Restling Desktop's local SQLite mode is an independent implementation and is not
 ## 15. Incremental implementation sequence
 
 1. **Infrastructure and quality tooling — Implemented.** Establish Python/FastAPI packaging, configuration, database integration, migration setup, and quality tooling.
-2. **User management and authentication — Implemented; acceptance in progress.** Complete RS-003 remediation, automated regression testing, operational validation, API validation, and initial frontend integration.
+2. **User management and authentication — Implemented; acceptance in progress.** Approved RS-003 remediation and its automated regression validation are complete. Complete remaining acceptance review, applicable operational validation, API validation, and initial frontend integration.
 3. **Users-feature architectural refinement — Deferred.** Improve internal application cohesion and external adapter responsibility boundaries as agreed under DW-003.
 4. Define authorization rules and resource ownership before implementing protected project/collection access.
 5. Implement projects and collections incrementally after their relationships and API contracts are agreed.

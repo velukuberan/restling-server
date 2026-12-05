@@ -26,6 +26,7 @@ This document defines subsystem behavior and security invariants. Detailed HTTP 
 - [`ARCHITECTURE_DECISION_RECORD.md`](../../ARCHITECTURE_DECISION_RECORD.md): significant engineering decisions and their rationale.
 - [`DEFERRED_WORK.md`](../../DEFERRED_WORK.md): intentionally postponed implementation and architectural refinement.
 - [`OPERATIONAL_VALIDATION.md`](../../OPERATIONAL_VALIDATION.md): operational acceptance and deployment verification.
+- [`CLIENT_INTEGRATION_TESTING.md`](../../CLIENT_INTEGRATION_TESTING.md): Postman and frontend integration acceptance scenarios.
 
 If this design conflicts with the governing documents, their established precedence applies until the inconsistency is explicitly resolved and recorded.
 
@@ -222,7 +223,12 @@ Authorized system administrators may restore eligible suspended accounts to the 
 
 Restoration does not reactivate previously revoked sessions or credentials.
 
-The restored account is subject to the required password-reset workflow before normal authentication is permitted.
+Restoration supports normal restoration and security restoration. The
+`require_password_reset` request flag defaults to `false`. If true, it sets the
+reset-required restriction; an existing restriction is never cleared by
+restoration. An active account without the restriction may authenticate with its
+existing password. An account with the restriction must complete password
+recovery before normal authentication is permitted.
 
 Restoration must preserve the account's existing identifier and applicable security history.
 
@@ -1248,7 +1254,7 @@ User-management validation must cover:
 
 Approved pending functionality must be validated when its implementation is completed.
 
-Deferred login-abuse controls and audit-log retrieval require corresponding acceptance coverage when implemented.
+Deferred login-abuse controls, audit-log retrieval and other deferred improvements require corresponding acceptance coverage when implemented. Client integration evidence is tracked in `CLIENT_INTEGRATION_TESTING.md` and does not replace server regression or operational validation.
 
 ### 14.2 Future project authorization coverage
 
@@ -1321,6 +1327,7 @@ The following work is explicitly deferred:
 | DW-001 | Application-level login rate limiting and associated abuse-prevention safeguards |
 | DW-002 | Authorized administrative audit-log retrieval API |
 | DW-003 | Users-feature architectural refinement |
+| DW-004 | Invitation delivery reliability and retry semantics |
 
 The authoritative deferred-work scope, sequencing, and completion requirements are maintained in `DEFERRED_WORK.md`.
 
@@ -1346,6 +1353,30 @@ All approved remediation items are implemented and remain subject to
 final RS-003 acceptance verification.
 
 These items are not additional future-feature design decisions.
+
+### 15.4 Development acceptance reconciliation
+
+The A-02 review of the original 30 RS-003 acceptance criteria at revision
+`428612454c36861a694c97d1cbf661bb4929baa5` classified 25 as accepted within the
+approved implementation scope (AC-01–19, AC-23–27 and AC-29), two as having
+completed remediation but awaiting operational evidence (AC-28 and AC-30), and
+three as intentionally deferred (AC-20–22 under DW-001). AC-23 acceptance
+covers event recording and retention, not the deferred DW-002 retrieval API.
+The baseline GitHub CI run passed 1,331 tests.
+
+These classifications are not production certification or evidence that each
+live scenario has been executed. Apply the current approved requirements where
+original wording has been superseded. In particular, AC-06 protects the last
+**authentication-eligible** administrator; AC-11 follows the current email-change
+session-revocation policy rather than the original session-preservation wording.
+Future resource ownership and project authorization remain outside RS-003.
+
+A-01 observations A01-01, A01-02 and A01-03 are tracked in DW-003, DW-001 and
+DW-004 respectively. Integration scenario CIT-001 records client refresh-token
+coordination; it is not a server defect. Outstanding local operational checks
+and deployment-specific obligations remain in `OPERATIONAL_VALIDATION.md`.
+Reassess any newly established critical security, data-integrity or fundamental
+authentication defect before merge.
 
 ## 16. Implementation sequence and change control
 

@@ -10,7 +10,7 @@ Restling Server is independent of the Restling client's HTTP request-execution e
 
 ## Project Status
 
-The RS-003 user-management implementation establishes the server's identity and authentication foundation. Final acceptance, approved remediation, operational validation, and initial frontend integration remain in progress.
+The RS-003 user-management implementation establishes the server's identity and authentication foundation. All eight approved remediation findings are implemented. Final acceptance, operational validation, and initial frontend integration remain in progress.
 
 ### Implemented capabilities
 
@@ -57,6 +57,7 @@ The following work is tracked in [`DEFERRED_WORK.md`](DEFERRED_WORK.md):
 - DW-001 — Application-level login rate limiting.
 - DW-002 — Administrative audit-log retrieval API.
 - DW-003 — Users-feature architectural refinement.
+- DW-004 — Invitation delivery reliability and retry semantics.
 
 Projects, collections, environments, project-scoped authorization, and synchronization remain future development milestones.
 
@@ -788,7 +789,15 @@ The user must authenticate again after completing password recovery.
 
 Issuing an administrator-assisted reset link alone does not revoke existing valid sessions or impose a mandatory password-reset restriction.
 
-The independent administrative mandatory-reset operation remains pending under the approved RS-003 remediation.
+The independent administrative mandatory-reset operation is implemented under F-07:
+
+`POST /api/v1/users/{user_id}/require-password-reset`
+
+An authorized administrator may require a reset for an active or suspended
+account, subject to the last authentication-eligible administrator safeguard.
+A successful request returns HTTP 204, revokes existing sessions and applicable
+outstanding credentials, and blocks ordinary login until password recovery
+succeeds. The operation does not itself issue a reset link.
 
 ### Email-address changes
 
@@ -843,9 +852,13 @@ Suspension prevents authentication and invalidates existing sessions and applica
 
 Restoration does not reactivate previously revoked sessions.
 
-Restored accounts are subject to the required password-reset workflow before ordinary authentication is permitted. Complete enforcement of the mandatory-reset restriction remains subject to the approved RS-003 remediation.
+Restoration can require password reset through `require_password_reset` (default
+`false`). An existing reset-required restriction is never silently cleared.
+Normal restoration permits authentication with the existing password when no
+restriction applies; security restoration blocks ordinary login until password
+recovery succeeds. Mandatory reset enforcement is implemented under F-07.
 
-The server prevents administrative lifecycle operations from removing the last active system administrator.
+The server prevents administrative lifecycle operations from removing the last authentication-eligible system administrator.
 
 ## Authentication and Session Management
 
@@ -937,7 +950,7 @@ The request requires a valid administrator access token and does not require a r
 | `401` | `UNAUTHORIZED` | Missing, invalid, or expired authentication |
 | `403` | `FORBIDDEN` | Administrator privileges are required |
 | `404` | `USER_NOT_FOUND` | Target account does not exist |
-| `409` | `LAST_ADMINISTRATOR` | Deletion would remove the last active administrator |
+| `409` | `LAST_ADMINISTRATOR` | Deletion would remove the last authentication-eligible administrator |
 | `422` | `VALIDATION_ERROR` | Invalid request data |
 
 ### Deletion safeguards
@@ -946,7 +959,7 @@ The request requires a valid administrator access token and does not require a r
 - Account suspension is not a prerequisite for deletion.
 - Ordinary users cannot delete their own or other accounts.
 - Administrators can delete their own accounts only when another active system administrator remains.
-- Concurrent lifecycle operations cannot remove the last active administrator.
+- Concurrent lifecycle operations cannot remove the last authentication-eligible administrator.
 - Authentication is revalidated after acquiring the required account and session locks.
 
 ### Authentication data and audit retention
@@ -1348,6 +1361,7 @@ When these documents conflict, their established precedence applies.
 | [Architecture Decision Record](ARCHITECTURE_DECISION_RECORD.md) | Significant engineering decisions, rationale, alternatives, and consequences |
 | [Deferred Work](DEFERRED_WORK.md) | Intentionally postponed implementation and architectural refinement |
 | [Operational Validation](OPERATIONAL_VALIDATION.md) | Operational acceptance and deployment verification procedures |
+| [Client Integration Testing](CLIENT_INTEGRATION_TESTING.md) | Postman and frontend integration acceptance scenarios |
 | [Environment Configuration](.env.example) | Supported environment settings and configuration examples |
 
 ### API documentation
@@ -1366,10 +1380,10 @@ Restling Server evolves incrementally.
 
 The immediate priorities are:
 
-1. Complete the RS-003 acceptance review and approved remediation.
-2. Complete automated regression and operational validation.
+1. Complete the remaining RS-003 acceptance review and applicable local operational checks.
+2. Preserve the verified automated regression baseline.
 3. Validate the complete user-management API through an API client.
-4. Complete initial frontend integration.
+4. Continue initial frontend integration and record evidence in [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md).
 5. Undertake the agreed users-feature architectural refinement.
 6. Establish project ownership, membership, and resource-authorization requirements.
 7. Introduce projects, collections, environments, and synchronization progressively.
