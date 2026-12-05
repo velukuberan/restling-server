@@ -1997,7 +1997,9 @@ def test_concurrent_one_time_credential_and_deletion(
 
         expected_actions = ["user.deleted"]
         if first_operation == "credential":
-            if purpose == "password_reset":
+            if purpose == "account_activation":
+                expected_actions.append("user.activated")
+            elif purpose == "password_reset":
                 expected_actions.append("user.password_reset_completed")
             elif purpose == "email_change":
                 expected_actions.append("user.email_change.verified")

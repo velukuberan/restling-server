@@ -318,6 +318,15 @@ def bootstrap_administrator(
 
         session.add(administrator)
         session.flush()
+        session.add(
+            AuditLog(
+                actor_user_id=None,
+                target_user_id=administrator.id,
+                action="user.created",
+                event_metadata={"source": "bootstrap"},
+            )
+        )
+        session.flush()
 
     return administrator
 
@@ -388,6 +397,15 @@ def create_user(
             )
 
             session.add(user)
+            session.flush()
+            session.add(
+                AuditLog(
+                    actor_user_id=actor.id,
+                    target_user_id=user.id,
+                    action="user.created",
+                    event_metadata={"source": "administrator"},
+                )
+            )
             session.flush()
 
     except IntegrityError as exc:
@@ -2181,6 +2199,13 @@ def activate_user(
 
         stored_token.consumed_at = now
 
+        session.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                action="user.activated",
+            )
+        )
         session.flush()
 
 
@@ -2279,67 +2304,123 @@ def login_user(
     ):
         raise ValueError("Authentication settings must be positive.")
 
+    target_user_id: UUID | None = None
+
     try:
-        validated_email = validate_email(
-            email.strip(),
-            check_deliverability=False,
-        )
-    except EmailNotValidError as exc:
-        raise InvalidCredentialsError("Invalid email address or password.") from exc
-
-    normalized_email = validated_email.normalized.casefold()
-
-    with session.begin():
-        user = session.scalar(
-            select(User)
-            .where(User.normalized_email == normalized_email)
-            .with_for_update()
-        )
-
-        if user is None:
-            raise InvalidCredentialsError("Invalid email address or password.")
-
-        if user.password_hash is None or not verify_password(
-            password, user.password_hash
-        ):
-            raise InvalidCredentialsError("Invalid email address or password.")
-
-        if user.status != "active":
-            raise InvalidCredentialsError("Invalid email address or password.")
-
-        if user.password_reset_required:
-            raise PasswordResetRequiredError("Password reset is required before login.")
-
-        now = datetime.now(UTC)
-
-        active_session_count = session.scalar(
-            select(func.count(LoginSession.id)).where(
-                LoginSession.user_id == user.id,
-                LoginSession.revoked_at.is_(None),
-                LoginSession.expires_at > now,
+        try:
+            validated_email = validate_email(
+                email.strip(),
+                check_deliverability=False,
             )
-        )
+        except EmailNotValidError as exc:
+            raise InvalidCredentialsError("Invalid email address or password.") from exc
 
-        if active_session_count is None:
-            active_session_count = 0
+        normalized_email = validated_email.normalized.casefold()
 
-        result: LoginResult | SessionRecoveryResult
-
-        if active_session_count >= max_active_sessions:
-            result = _create_session_recovery_token(
-                session,
-                user_id=user.id,
-                now=now,
-                expiry_minutes=session_recovery_expiry_minutes,
+        with session.begin():
+            user = session.scalar(
+                select(User)
+                .where(User.normalized_email == normalized_email)
+                .with_for_update()
             )
-        else:
-            result = _create_login_session(
-                session,
-                user_id=user.id,
-                now=now,
-                access_token_expiry_minutes=access_token_expiry_minutes,
-                refresh_session_expiry_days=refresh_session_expiry_days,
+
+            if user is None:
+                raise InvalidCredentialsError("Invalid email address or password.")
+
+            target_user_id = user.id
+
+            if user.password_hash is None or not verify_password(
+                password, user.password_hash
+            ):
+                raise InvalidCredentialsError("Invalid email address or password.")
+
+            if user.status != "active":
+                raise InvalidCredentialsError("Invalid email address or password.")
+
+            if user.password_reset_required:
+                raise PasswordResetRequiredError(
+                    "Password reset is required before login."
+                )
+
+            now = datetime.now(UTC)
+
+            active_session_count = session.scalar(
+                select(func.count(LoginSession.id)).where(
+                    LoginSession.user_id == user.id,
+                    LoginSession.revoked_at.is_(None),
+                    LoginSession.expires_at > now,
+                )
             )
+
+            if active_session_count is None:
+                active_session_count = 0
+
+            result: LoginResult | SessionRecoveryResult
+
+            if active_session_count >= max_active_sessions:
+                result = _create_session_recovery_token(
+                    session,
+                    user_id=user.id,
+                    now=now,
+                    expiry_minutes=session_recovery_expiry_minutes,
+                )
+                session.add(
+                    AuditLog(
+                        actor_user_id=user.id,
+                        target_user_id=user.id,
+                        action="user.login.session_limit_reached",
+                        event_metadata={
+                            "active_session_count": active_session_count,
+                            "max_active_sessions": max_active_sessions,
+                        },
+                    )
+                )
+            else:
+                result = _create_login_session(
+                    session,
+                    user_id=user.id,
+                    now=now,
+                    access_token_expiry_minutes=access_token_expiry_minutes,
+                    refresh_session_expiry_days=refresh_session_expiry_days,
+                )
+                session.add(
+                    AuditLog(
+                        actor_user_id=user.id,
+                        target_user_id=user.id,
+                        action="user.login.succeeded",
+                        event_metadata={"session_id": str(result.session_id)},
+                    )
+                )
+
+            session.flush()
+
+    except InvalidCredentialsError:
+        # The authentication transaction has ended. Persist the rejection
+        # independently, without attributing it to an authenticated actor.
+        with session.begin():
+            session.add(
+                AuditLog(
+                    actor_user_id=None,
+                    target_user_id=target_user_id,
+                    action="user.login.failed",
+                    event_metadata={"reason": "invalid_credentials"},
+                )
+            )
+            session.flush()
+        raise
+
+    except PasswordResetRequiredError:
+        # Password verification succeeded, but normal login is prohibited.
+        with session.begin():
+            session.add(
+                AuditLog(
+                    actor_user_id=target_user_id,
+                    target_user_id=target_user_id,
+                    action="user.login.password_reset_required",
+                )
+            )
+            session.flush()
+        raise
 
     return result
 

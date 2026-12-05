@@ -1329,7 +1329,7 @@ approved RS-003 remediation scope:
 | F-07 | Independent mandatory password-reset operation and login restriction | Implemented |
 | F-02 | Audit coverage for denied last-administrator suspension | Implemented |
 | F-08 | Audit coverage for user-initiated session revocations | Implemented |
-| F-09 | Missing account-creation, activation, and login audit events | Pending |
+| F-09 | Missing account-creation, activation, and login audit events | Implemented |
 | F-11 | Sensitive configuration-validation error redaction | Pending |
 | F-12 | Independent database-readiness endpoint | Pending |
 | F-13 | Login password-verification timing mitigation | Pending |
@@ -1420,11 +1420,49 @@ The established audit policy covers security-relevant events relating to:
 - Authentication restricted by active-session limits.
 - Relevant denied administrative operations.
 
-Not all agreed audit events are currently implemented.
+Account creation, activation, and password-login audit coverage
+is implemented under F-09:
 
-Missing audit coverage identified during the RS-003 acceptance review remains subject to approved remediation:
+| Operation | Audit action | Actor | Target | Event metadata |
+| --- | --- | --- | --- | --- |
+| Initial administrator bootstrap | `user.created` | None | Created account | `source`: `bootstrap` |
+| Administrator creates account | `user.created` | Administrator | Created account | `source`: `administrator` |
+| Account activation | `user.activated` | Activating user | Activating user | Empty |
+| Successful login | `user.login.succeeded` | Verified user | Verified user | `session_id` (string) |
+| Invalid credentials | `user.login.failed` | None | Known account, otherwise None | `reason`: `invalid_credentials` |
+| Session limit reached | `user.login.session_limit_reached` | Verified user | Verified user | `active_session_count`, `max_active_sessions` |
+| Mandatory password-reset restriction | `user.login.password_reset_required` | Verified user | Verified user | Empty |
 
-- F-09: Account creation, activation, and login events.
+Account creation, activation, normal login credential issuance,
+and session-recovery credential issuance must commit atomically
+with their corresponding audit events. Failed audit persistence
+must roll back the associated mutations and propagate.
+
+Invalid credentials (including malformed email addresses reaching
+the application operation) and mandatory-reset restrictions are
+recorded in separate transactions after the rejected authentication
+transaction ends. No authenticated actor is attributed to invalid
+credentials. Unknown accounts have no fabricated target identifier.
+All invalid-credential failures use the same public error and generic
+audit reason, regardless of account existence or eligibility.
+
+Rejected creation and activation requests do not generate successful
+creation or activation events. Session-limit restriction records
+issuance of a restricted recovery credential, not a successful
+normal login. Mandatory-reset restriction precedes session-limit
+evaluation and does not issue either credential type.
+
+Account creation audit records describe persisted accounts, not
+subsequent invitation delivery. Initial bootstrap creates an active
+administrator and records creation without a separate activation event.
+
+This password-login contract applies to the session-establishing
+application operation, not HTTP payload validation, refresh, session
+recovery or privileged CLI password verification. No raw credentials,
+credential digests, email addresses or private profile data are
+included in these events. Gateway abuse controls and independent
+audit retention remain necessary; DW-001 and F-13 remain separate
+work items.
 
 Denied last-administrator suspension audit coverage is
 implemented under F-02.

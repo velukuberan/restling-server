@@ -20,6 +20,7 @@ from restling_server.users import cli
 from restling_server.users.invitation_email import InvitationDeliveryError
 from restling_server.users.models import (
     AccessToken,
+    AuditLog,
     LoginSession,
     OneTimeToken,
     PasswordResetAttempt,
@@ -163,6 +164,16 @@ def test_admin_cli_creates_initial_administrator(
             assert administrator is not None
             assert administrator.status == "active"
             assert administrator.system_role == "administrator"
+
+            audits = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == administrator.id,
+                    AuditLog.action == "user.created",
+                )
+            ).all()
+            assert len(audits) == 1
+            assert audits[0].actor_user_id is None
+            assert audits[0].event_metadata == {"source": "bootstrap"}
 
         captured = capsys.readouterr()
         assert "created successfully" in captured.out.lower()

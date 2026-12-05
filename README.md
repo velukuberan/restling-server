@@ -43,7 +43,6 @@ The RS-003 user-management implementation establishes the server's identity and 
 
 The remaining approved RS-003 remediation includes:
 
-- Additional security audit coverage.
 - Login password-verification timing mitigation.
 - Sensitive configuration and database diagnostic redaction.
 - Independent database readiness reporting.
@@ -1000,8 +999,11 @@ all sessions, and denied last-administrator suspension.
 Successful self-service session revocation audit records are
 persisted atomically with the corresponding credential mutations.
 
-Additional audit coverage for account creation, activation,
-and authentication remains subject to approved RS-003 remediation.
+Account creation (including administrator bootstrap), account
+activation, successful and failed password login, and login
+restrictions are audited. Successful credential issuance and
+its audit event commit together, while rejected login attempts
+are audited independently after the authentication transaction ends.
 
 A dedicated administrative audit-log retrieval API remains deferred under DW-002.
 

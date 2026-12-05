@@ -2,11 +2,11 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
 
-from restling_server.users.models import User
+from restling_server.users.models import AuditLog, User
 from restling_server.users.passwords import hash_password
 
 
@@ -77,6 +77,16 @@ def test_login_returns_credentials(
     assert profile_response.status_code == 200
     assert profile_response.json()["data"]["email"] == email
 
+    with Session(test_engine) as session:
+        user = session.scalar(select(User).where(User.normalized_email == email))
+        assert user is not None
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 1
+        assert audits[0].action == "user.login.succeeded"
+        assert audits[0].actor_user_id == user.id
+        assert audits[0].target_user_id == user.id
+        assert audits[0].event_metadata == {"session_id": data["session_id"]}
+
 
 def test_login_rejects_invalid_credentials(
     api_client: TestClient,
@@ -112,6 +122,17 @@ def test_login_rejects_invalid_credentials(
                 "message": "Invalid email address or password.",
             }
         }
+
+    with Session(test_engine) as session:
+        user = session.scalar(select(User).where(User.normalized_email == email))
+        assert user is not None
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 2
+        assert {audit.target_user_id for audit in audits} == {user.id, None}
+        for audit in audits:
+            assert audit.action == "user.login.failed"
+            assert audit.actor_user_id is None
+            assert audit.event_metadata == {"reason": "invalid_credentials"}
 
 
 def test_login_rejects_pending_account(
@@ -243,9 +264,41 @@ def test_login_enforces_session_limit(
         }
     }
 
+    with Session(test_engine) as session:
+        user = session.scalar(select(User).where(User.normalized_email == email))
+        assert user is not None
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 4
+        successes = [
+            audit for audit in audits if audit.action == "user.login.succeeded"
+        ]
+        assert len(successes) == 2
+        assert {audit.event_metadata["session_id"] for audit in successes} == {
+            first_data["session_id"],
+            second_data["session_id"],
+        }
+        restricted = [
+            audit
+            for audit in audits
+            if audit.action == "user.login.session_limit_reached"
+        ]
+        assert len(restricted) == 1
+        assert restricted[0].actor_user_id == user.id
+        assert restricted[0].target_user_id == user.id
+        assert restricted[0].event_metadata == {
+            "active_session_count": 2,
+            "max_active_sessions": 2,
+        }
+        failed = [audit for audit in audits if audit.action == "user.login.failed"]
+        assert len(failed) == 1
+        assert failed[0].actor_user_id is None
+        assert failed[0].target_user_id == user.id
+        assert failed[0].event_metadata == {"reason": "invalid_credentials"}
+
 
 def test_login_validates_request_body(
     api_client: TestClient,
+    test_engine: Engine,
 ) -> None:
     """Malformed or unsupported login input is rejected."""
     response = api_client.post(
@@ -266,6 +319,9 @@ def test_login_validates_request_body(
     )
 
     assert unsupported_field.status_code == 422
+
+    with Session(test_engine) as session:
+        assert session.scalars(select(AuditLog)).all() == []
 
 
 @pytest.mark.parametrize(
@@ -361,3 +417,19 @@ def test_login_preserves_account_restriction_response_contract(
             "message": expected_message,
         }
     }
+
+    with Session(test_engine) as session:
+        user = session.scalar(select(User).where(User.normalized_email == email))
+        assert user is not None
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 1
+        audit = audits[0]
+        assert audit.target_user_id == user.id
+        if expected_status == 403:
+            assert audit.action == "user.login.password_reset_required"
+            assert audit.actor_user_id == user.id
+            assert audit.event_metadata == {}
+        else:
+            assert audit.action == "user.login.failed"
+            assert audit.actor_user_id is None
+            assert audit.event_metadata == {"reason": "invalid_credentials"}
