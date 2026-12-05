@@ -13,7 +13,7 @@ from uuid6 import uuid7
 import restling_server.users.invitations as invitations
 from restling_server.main import app
 from restling_server.users.invitation_email import InvitationDeliveryError
-from restling_server.users.models import OneTimeToken, User
+from restling_server.users.models import AuditLog, OneTimeToken, User
 from restling_server.users.passwords import hash_password
 from restling_server.users.tokens import hash_token
 
@@ -152,6 +152,20 @@ def test_administrator_creates_pending_user(
         assert stored_token.purpose == "account_activation"
         assert stored_token.token_hash == hash_token(raw_token)
         assert stored_token.token_hash != raw_token
+
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == stored_user.id,
+                AuditLog.action == "user.created",
+            )
+        ).all()
+        assert len(audits) == 1
+        administrator = session.scalar(
+            select(User).where(User.system_role == "administrator")
+        )
+        assert administrator is not None
+        assert audits[0].actor_user_id == administrator.id
+        assert audits[0].event_metadata == {"source": "administrator"}
 
 
 def test_duplicate_email_returns_conflict(

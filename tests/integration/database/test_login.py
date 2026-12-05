@@ -19,6 +19,7 @@ from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
     LoginResult,
+    PasswordResetRequiredError,
     SessionRecoveryResult,
     login_user,
 )
@@ -86,20 +87,35 @@ def test_login_rejects_incorrect_password(
 
 
 @pytest.mark.parametrize(
-    ("status", "password_reset_required"),
+    (
+        "status",
+        "password_reset_required",
+        "correct_password",
+        "expected_error",
+    ),
     [
-        ("suspended", False),
-        ("active", True),
+        ("suspended", False, True, InvalidCredentialsError),
+        ("suspended", False, False, InvalidCredentialsError),
+        ("suspended", True, True, InvalidCredentialsError),
+        ("suspended", True, False, InvalidCredentialsError),
+        ("active", True, True, PasswordResetRequiredError),
+        ("active", True, False, InvalidCredentialsError),
     ],
 )
 def test_login_rejects_ineligible_account(
     test_engine: Engine,
     status: str,
     password_reset_required: bool,
+    correct_password: bool,
+    expected_error: type[Exception],
 ) -> None:
-    """Ineligible accounts cannot log in with valid credentials."""
+    """Ineligible accounts cannot obtain authentication credentials."""
     email = f"ineligible-login-{uuid7().hex}@example.com"
     password = "My secure login passphrase #8472"
+
+    attempted_password = (
+        password if correct_password else "An incorrect passphrase #9382"
+    )
 
     try:
         with Session(test_engine) as session:
@@ -114,19 +130,52 @@ def test_login_rejects_ineligible_account(
             )
 
             session.add(user)
+            session.flush()
+
+            user_id = user.id
+            original_password_hash = user.password_hash
+            original_updated_at = user.updated_at
+
             session.commit()
 
         with Session(test_engine) as session:
-            with pytest.raises(InvalidCredentialsError):
+            with pytest.raises(expected_error):
                 login_user(
                     session,
                     email=email,
-                    password=password,
+                    password=attempted_password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
                     session_recovery_expiry_minutes=5,
                 )
+
+            assert not session.in_transaction()
+
+        with Session(test_engine) as session:
+            stored_user = session.get(User, user_id)
+
+            assert stored_user is not None
+            assert stored_user.status == status
+            assert stored_user.password_reset_required == password_reset_required
+            assert stored_user.password_hash == original_password_hash
+            assert stored_user.updated_at == original_updated_at
+
+            login_sessions = session.scalars(
+                select(LoginSession).where(
+                    LoginSession.user_id == user_id,
+                )
+            ).all()
+
+            assert login_sessions == []
+
+            recovery_tokens = session.scalars(
+                select(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id == user_id,
+                )
+            ).all()
+
+            assert recovery_tokens == []
 
     finally:
         with test_engine.begin() as connection:
@@ -736,11 +785,17 @@ def test_login_rejects_malformed_email(
 
 
 @pytest.mark.parametrize(
-    "rejection", ["incorrect_password", "suspended", "forced_reset"]
+    ("rejection", "expected_error"),
+    [
+        ("incorrect_password", InvalidCredentialsError),
+        ("suspended", InvalidCredentialsError),
+        ("forced_reset", PasswordResetRequiredError),
+    ],
 )
 def test_ineligible_login_at_session_limit_does_not_issue_recovery(
     test_engine: Engine,
     rejection: str,
+    expected_error: type[Exception],
 ) -> None:
     """Only eligible accounts with correct credentials may obtain recovery."""
     email = f"recovery-rejected-{uuid7().hex}@example.com"
@@ -782,7 +837,7 @@ def test_ineligible_login_at_session_limit_does_not_issue_recovery(
             session.commit()
 
         with Session(test_engine) as session:
-            with pytest.raises(InvalidCredentialsError):
+            with pytest.raises(expected_error):
                 login_user(
                     session,
                     email=email,
@@ -920,3 +975,136 @@ def test_recovery_issuance_rolls_back_on_persistence_failure(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
             connection.execute(delete(User).where(User.normalized_email == email))
+
+
+@pytest.mark.parametrize("account_exists", [False, True])
+@pytest.mark.parametrize("matches_dummy", [False, True])
+def test_login_performs_dummy_verification_without_authenticating(
+    test_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    account_exists: bool,
+    matches_dummy: bool,
+) -> None:
+    """Even a matching dummy password cannot issue credentials or change audits."""
+    from argon2 import PasswordHasher
+
+    from restling_server.users.models import AuditLog
+    from restling_server.users.passwords import (
+        _DUMMY_PASSWORD_HASH,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    email = "dummy-login@example.com"
+    password = (
+        "Restling synthetic dummy password #8472"
+        if matches_dummy
+        else "An incorrect dummy password"
+    )
+    with Session(test_engine) as session:
+        with session.begin():
+            target_id = None
+            if account_exists:
+                user = User(
+                    email=email,
+                    normalized_email=email,
+                    display_name="Pending Dummy Login User",
+                    status="pending",
+                    system_role="user",
+                    password_hash=None,
+                )
+                session.add(user)
+                session.flush()
+                target_id = user.id
+
+        calls: list[str | bytes] = []
+        original_verify = PasswordHasher.verify
+
+        def record_verify(
+            hasher: PasswordHasher, encoded: str | bytes, candidate: str | bytes
+        ) -> bool:
+            calls.append(encoded)
+            return original_verify(hasher, encoded, candidate)
+
+        monkeypatch.setattr(PasswordHasher, "verify", record_verify)
+
+        with pytest.raises(
+            InvalidCredentialsError, match="Invalid email address or password."
+        ):
+            login_user(
+                session,
+                email=email,
+                password=password,
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
+            )
+
+        assert calls == [_DUMMY_PASSWORD_HASH]
+        assert not session.in_transaction()
+
+    with Session(test_engine) as session:
+        assert session.scalars(select(LoginSession)).all() == []
+        assert session.scalars(select(AccessToken)).all() == []
+        assert session.scalars(select(SessionRecoveryToken)).all() == []
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 1
+        assert audits[0].action == "user.login.failed"
+        assert audits[0].actor_user_id is None
+        assert audits[0].target_user_id == target_id
+        assert audits[0].event_metadata == {"reason": "invalid_credentials"}
+
+
+@pytest.mark.parametrize("correct_password", [False, True])
+def test_login_with_stored_hash_verifies_only_real_password(
+    test_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    correct_password: bool,
+) -> None:
+    """Accounts with a stored hash perform exactly one actual verification."""
+    from argon2 import PasswordHasher
+
+    email = "real-login@example.com"
+    password = "A secure real login password #8472"
+    stored_hash = hash_password(password)
+    with Session(test_engine) as session:
+        with session.begin():
+            session.add(
+                User(
+                    email=email,
+                    normalized_email=email,
+                    display_name="Real Login User",
+                    status="active",
+                    system_role="user",
+                    password_hash=stored_hash,
+                )
+            )
+
+        calls: list[str | bytes] = []
+        original_verify = PasswordHasher.verify
+
+        def record_verify(
+            hasher: PasswordHasher, encoded: str | bytes, candidate: str | bytes
+        ) -> bool:
+            calls.append(encoded)
+            return original_verify(hasher, encoded, candidate)
+
+        monkeypatch.setattr(PasswordHasher, "verify", record_verify)
+
+        def attempt_login() -> LoginResult | SessionRecoveryResult:
+            return login_user(
+                session,
+                email=email,
+                password=password if correct_password else "Wrong login password",
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
+            )
+
+        if correct_password:
+            assert isinstance(attempt_login(), LoginResult)
+        else:
+            with pytest.raises(InvalidCredentialsError):
+                attempt_login()
+
+        assert calls == [stored_hash]

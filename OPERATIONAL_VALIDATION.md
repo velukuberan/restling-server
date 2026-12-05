@@ -50,7 +50,7 @@ Production-specific checks do not block local development unless they reveal an 
 
 ## 4. RS-003 — User management
 
-**Status:** Pending operational validation
+**Status:** Local development smoke tests passed; remaining checks pending (see section 7.1).
 
 ### 4.1 Prerequisites
 
@@ -130,12 +130,21 @@ Perform these checks only against a disposable or dedicated validation environme
 - [ ] Temporarily interrupt PostgreSQL availability.
 - [ ] Verify that `/health` continues to report process liveness while the application remains running.
 - [ ] Verify that `/ready` returns HTTP 503.
-- [ ] Verify that readiness failure responses complete within the intended timeout.
+- [ ] Verify that readiness failure responses complete within the intended deployment-level probe deadline.
+- [ ] Verify the configured connection-establishment, pool-acquisition and readiness statement timeouts (defaults: 3, 3 and 2 seconds respectively).
+- [ ] Verify that both readiness outcomes return `Cache-Control: no-store`.
+- [ ] Verify that readiness probes do not change the timeout of subsequent application queries.
 - [ ] Verify that readiness responses do not expose database credentials or internal exception details.
 - [ ] Restore PostgreSQL availability.
 - [ ] Verify that `/ready` returns HTTP 200 again.
 - [ ] Verify that authenticated application operations recover successfully.
 - [ ] Verify that existing persisted authentication state remains consistent.
+
+The configured timeouts cover distinct operations, not the whole HTTP request.
+DNS, network stalls, pool pre-ping and transaction setup/cleanup may extend the
+response time. Configure an external HTTP probe deadline and an appropriate
+monitoring frequency. A successful readiness probe does not replace migration
+and schema validation.
 
 **Related finding:** F-12.
 
@@ -186,7 +195,9 @@ Local SMTP validation may use Mailpit or an equivalent controlled mail-testing s
 Use synthetic secrets when deliberately triggering failures.
 
 - [ ] Verify that configuration validation errors redact sensitive input.
-- [ ] Verify that SQLAlchemy diagnostic output hides bound statement parameters.
+- [ ] Verify that SQLAlchemy statement logs and rendered statement exceptions hide bound parameters, using synthetic values and a failure that does not echo them in the native driver error.
+- [ ] Verify that raw exception attributes, SQL literals, query results and captured local variables are not exposed by diagnostic systems.
+- [ ] Verify that PostgreSQL server-side logging is configured to avoid sensitive data disclosure.
 - [ ] Verify that PostgreSQL driver errors are handled without unnecessarily exposing sensitive account data.
 - [ ] Verify that HTTP error responses do not expose internal exceptions or tracebacks.
 - [ ] Verify that passwords, password hashes, authentication tokens, and token hashes are not inadvertently logged.
@@ -262,7 +273,7 @@ No particular monitoring platform is prescribed.
 
 ## 6. Frontend integration security validation
 
-Complete these checks when implementing credential-related frontend workflows.
+Complete these checks when implementing credential-related frontend workflows. Record complementary end-to-end client behaviour and evidence in [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md); the integration checklist does not replace these security checks.
 
 - [ ] Verify that activation, password-reset, and email-verification pages do not consume credentials through GET requests.
 - [ ] Verify an appropriate `Referrer-Policy` on credential-bearing pages.
@@ -296,6 +307,64 @@ Allowed validation outcomes:
 - **Failed:** Expected behaviour not satisfied.
 - **Pending:** Verification has not yet been performed.
 - **Not applicable:** Check does not apply to the evaluated environment, with justification.
+
+### 7.1 RS-003 development acceptance evidence — A-04
+
+| Field | Value |
+| --- | --- |
+| Milestone | RS-003 security and acceptance remediation |
+| Repository revision | `eb007258c9470846429bc4914a2c3a3d47b57d89` |
+| Validation date | 2026-12-05 |
+| Environment | Local development; Uvicorn on loopback; dedicated PostgreSQL Docker container; Mailpit |
+| PostgreSQL version | 17 (container image major version) |
+| Alembic revision | `644f70ac58ad` |
+| Application configuration profile | Local development, SMTP enabled |
+| Validation outcome | Passed — six scoped smoke tests and SMTP password recovery |
+| Outstanding findings | No confirmed blocking defect in the exercised scenarios |
+| Operational limitations | See below |
+
+The following evidence was observed in the developer's local terminal output.
+The automated regression baseline is 1,331 passing tests at the same revision
+(GitHub Actions run 47534808248).
+
+| ID | Scenario | Observed evidence | Outcome |
+| --- | --- | --- | --- |
+| ST-01 | Existing database migrations and schema | Alembic current and heads both `644f70ac58ad`; `alembic check` reported no new upgrade operations | Passed |
+| ST-02 | Startup, shutdown and restart | Startup and graceful shutdown completed; health and readiness returned HTTP 200 before and after restart; readiness `no-store` | Passed |
+| ST-03 | Authentication persistence | Profile HTTP 200 before and after restart; refresh succeeded, retained session ID and rotated token; new access token returned HTTP 200 | Passed |
+| ST-04 | PostgreSQL interruption and recovery | Container confirmed stopped; health HTTP 200; readiness HTTP 503 with `DATABASE_UNAVAILABLE`, generic message and `no-store` (1.628 ms observed); after container restart readiness and profile HTTP 200 without application restart | Passed |
+| ST-05 | Authentication maintenance | All seven cleanup counts reported on two executions, all zero; active session remained usable (profile HTTP 200) | Passed |
+| ST-06 | Configuration diagnostics | Invalid credential-bearing public URL rejected; startup exit 3 and CLI exit 2; sanitized error and no synthetic secret in captured logs | Passed |
+| Additional | SMTP password recovery | Mailpit delivered reset link; reset HTTP 200 with `no-store`; subsequent login and profile access succeeded | Passed |
+
+The initial authentication attempt did not establish a valid session; after
+password recovery, the successful login provided the baseline for ST-03. The
+initial outage attempt did not establish database unavailability; ST-04 was
+repeated with the stopped container explicitly confirmed. Neither initial
+attempt is counted as passing evidence.
+
+**Development acceptance disposition:** Accept the scoped local smoke-test
+results and reuse the verified regression evidence for detailed retention,
+concurrency, revocation and SQLAlchemy bound-parameter protection. Approval
+of this acceptance record accepts the following outstanding checks for later
+verification; it does not mark them as passed or waive their requirements:
+
+- Fresh-install migrations on a disposable database and additional schema
+  and startup-migration checks not exercised by ST-01.
+- Remaining restart persistence cases (revocation, consumed one-time tokens,
+  session limits), detailed retention boundaries and overlapping maintenance.
+- Network stalls, pool saturation, readiness timeout isolation and
+  deployment-level probe deadlines beyond the controlled container shutdown.
+- Remaining SMTP-enabled workflows and SMTP-free operation.
+- Deployment-specific diagnostic configuration, secure transport, gateway
+  abuse protection, scheduling, monitoring, backup and recovery.
+- Comprehensive Postman API validation and frontend integration, including
+  CIT-001 and section 6 security checks.
+
+No raw credentials or personal account identifiers are retained in this record.
+The section 4 checklists remain available for individual verification; this
+record is not a claim that every checkbox has passed. Production validation
+remains pending and must be completed before accepting production traffic.
 
 ## 8. Completion criteria
 

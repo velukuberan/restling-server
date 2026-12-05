@@ -22,6 +22,7 @@ Account management and authentication have been implemented under RS-003. Projec
 - [`ARCHITECTURE_DECISION_RECORD.md`](ARCHITECTURE_DECISION_RECORD.md) records significant engineering decisions, their rationale, alternatives, and consequences.
 - [`DEFERRED_WORK.md`](DEFERRED_WORK.md) records intentionally postponed implementation and architectural refinement.
 - [`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md) defines operational acceptance and deployment verification procedures.
+- [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md) records real-client integration acceptance scenarios.
 - [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md) defines identity, account management, roles, and authorization policies.
 
 Supporting documents must remain consistent with the governing architecture and technical requirements. They must distinguish implemented behaviour, approved pending changes, and deferred functionality.
@@ -232,17 +233,47 @@ Outstanding user-management remediation and intentionally deferred functionality
 
 **Authoritative subsystem design:** [`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md). Its role definitions, ownership boundaries, and outstanding decisions should not be duplicated in this top-level architecture.
 
+
+### Administrator lifecycle safeguard
+
+The server must preserve at least one authentication-eligible
+system administrator.
+
+For this safeguard, an authentication-eligible system
+administrator is an account that satisfies all of the following:
+
+- Has the `administrator` system role.
+- Has the `active` account status.
+- Does not require a mandatory password reset.
+
+Account suspension, permanent deletion, and independent mandatory
+password-reset enforcement must preserve this invariant.
+
+Future system-role demotion operations must enforce the same
+invariant before being introduced.
+
+The safeguard applies to administrator self-actions as well as
+actions against other administrators.
+
+Relevant account lifecycle operations must be serialized using
+the shared account-lifecycle locking mechanism. Eligibility checks
+and associated state changes must occur within the protected
+transaction.
+
+The users feature owns this safeguard and its enforcement.
+
 ### Account deletion and resource ownership
 
 Permanent account deletion is an administrator-only operation.
 The users feature owns account deletion, authentication
-invalidation, and the last-active-administrator safeguard.
+invalidation, and the last-authentication-eligible-administrator
+safeguard.
 
 The deletion operation must:
 
 - Serialize relevant administrator lifecycle operations.
 - Revalidate authentication after acquiring the required locks.
-- Preserve at least one active system administrator.
+- Preserve at least one authentication-eligible system administrator.
 - Atomically remove the account and its dependent
   authentication records.
 - Preserve historical security audit records.
@@ -342,7 +373,7 @@ Restling Desktop's local SQLite mode is an independent implementation and is not
 ## 15. Incremental implementation sequence
 
 1. **Infrastructure and quality tooling — Implemented.** Establish Python/FastAPI packaging, configuration, database integration, migration setup, and quality tooling.
-2. **User management and authentication — Implemented; acceptance in progress.** Complete RS-003 remediation, automated regression testing, operational validation, API validation, and initial frontend integration.
+2. **User management and authentication — Development acceptance.** Approved RS-003 remediation, automated regression validation and scoped local operational smoke testing are complete. Continue comprehensive API validation and initial frontend integration; track remaining operational and deployment-specific verification in `OPERATIONAL_VALIDATION.md`.
 3. **Users-feature architectural refinement — Deferred.** Improve internal application cohesion and external adapter responsibility boundaries as agreed under DW-003.
 4. Define authorization rules and resource ownership before implementing protected project/collection access.
 5. Implement projects and collections incrementally after their relationships and API contracts are agreed.

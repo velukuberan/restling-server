@@ -574,15 +574,22 @@ def test_administrator_cannot_delete_unknown_account(
 
 
 @pytest.mark.parametrize(
-    "other_account_status",
-    ["pending", "active", "suspended"],
+    ("other_account_status", "other_account_role", "reset_required"),
+    [
+        ("pending", "administrator", False),
+        ("active", "user", False),
+        ("suspended", "administrator", False),
+        ("active", "administrator", True),
+    ],
 )
-def test_last_active_administrator_cannot_be_deleted(
+def test_last_eligible_administrator_cannot_be_deleted(
     test_engine: Engine,
     deletion_accounts: tuple[UUID, UUID],
     other_account_status: str,
+    other_account_role: str,
+    reset_required: bool,
 ) -> None:
-    """Only other active administrators satisfy the safeguard."""
+    """Only other authentication-eligible administrators satisfy the safeguard."""
     administrator_id, user_id = deletion_accounts
 
     with Session(test_engine) as session:
@@ -592,11 +599,8 @@ def test_last_active_administrator_cannot_be_deleted(
             assert user is not None
 
             user.status = other_account_status
-
-            if other_account_status == "active":
-                user.system_role = "user"
-            else:
-                user.system_role = "administrator"
+            user.system_role = other_account_role
+            user.password_reset_required = reset_required
 
             if other_account_status == "pending":
                 user.password_hash = None
@@ -697,6 +701,52 @@ def test_administrator_can_delete_own_account(
                 session,
                 access_token=access_token,
             )
+
+
+def test_administrator_requiring_password_reset_can_be_deleted(
+    test_engine: Engine,
+    deletion_accounts: tuple[UUID, UUID],
+) -> None:
+    """Deleting an already restricted administrator preserves eligibility."""
+    administrator_id, user_id = deletion_accounts
+
+    with Session(test_engine) as session:
+        with session.begin():
+            second_administrator = session.get(User, user_id)
+
+            assert second_administrator is not None
+
+            second_administrator.system_role = "administrator"
+            second_administrator.password_reset_required = True
+
+    access_token = _create_access_credential(
+        test_engine,
+        user_id=administrator_id,
+    )
+
+    with Session(test_engine) as session:
+        delete_user(
+            session,
+            access_token=access_token,
+            user_id=user_id,
+        )
+
+    with Session(test_engine) as session:
+        assert session.get(User, user_id) is None
+
+        administrator = session.get(User, administrator_id)
+
+        assert administrator is not None
+        assert administrator.status == "active"
+        assert administrator.system_role == "administrator"
+        assert administrator.password_reset_required is False
+
+        authenticated_user = authenticate_access_token(
+            session,
+            access_token=access_token,
+        )
+
+        assert authenticated_user.id == administrator_id
 
 
 def test_deletion_removes_all_dependent_authentication_records(
@@ -1947,7 +1997,9 @@ def test_concurrent_one_time_credential_and_deletion(
 
         expected_actions = ["user.deleted"]
         if first_operation == "credential":
-            if purpose == "password_reset":
+            if purpose == "account_activation":
+                expected_actions.append("user.activated")
+            elif purpose == "password_reset":
                 expected_actions.append("user.password_reset_completed")
             elif purpose == "email_change":
                 expected_actions.append("user.email_change.verified")

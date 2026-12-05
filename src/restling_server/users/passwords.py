@@ -10,6 +10,13 @@ from argon2.exceptions import InvalidHashError, VerificationError
 MIN_PASSWORD_LENGTH = 15
 MAX_PASSWORD_LENGTH = 64
 
+# Public synthetic fixture, not an account credential. Regenerate when the
+# Argon2id hashing policy changes; the regression test checks compatibility.
+_DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$CFDx1/3YkaHVvnS+OF7msQ$"
+    "K0Ov0X5HsdhnMCR0RtDDCQgAKqqCxhWnOMNsjcROI60"
+)
+
 
 def hash_password(password: str) -> str:
     """Generate an Argon2id hash from an NFC-normalized password."""
@@ -29,6 +36,11 @@ def verify_password(password: str, password_hash: str) -> bool:
         return hasher.verify(password_hash, normalized_password)
     except (VerificationError, InvalidHashError):
         return False
+
+
+def perform_dummy_password_verification(password: str) -> None:
+    """Perform password-verification work without authenticating a user."""
+    verify_password(password, _DUMMY_PASSWORD_HASH)
 
 
 def validate_password_length(password: str) -> None:

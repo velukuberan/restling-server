@@ -1,6 +1,6 @@
 # Restling Server — User and Role Management
 
-- **Status:** Adopted subsystem design — RS-003 implemented; acceptance in progress
+- **Status:** Adopted subsystem design — RS-003 development acceptance; integration and deployment verification pending
 - **Repository:** `velukuberan/restling-server`
 - **Document path:** `docs/architecture/USER_ROLE_MANAGEMENT.md`
 - **Last reviewed:** 2026-12-04
@@ -26,6 +26,7 @@ This document defines subsystem behavior and security invariants. Detailed HTTP 
 - [`ARCHITECTURE_DECISION_RECORD.md`](../../ARCHITECTURE_DECISION_RECORD.md): significant engineering decisions and their rationale.
 - [`DEFERRED_WORK.md`](../../DEFERRED_WORK.md): intentionally postponed implementation and architectural refinement.
 - [`OPERATIONAL_VALIDATION.md`](../../OPERATIONAL_VALIDATION.md): operational acceptance and deployment verification.
+- [`CLIENT_INTEGRATION_TESTING.md`](../../CLIENT_INTEGRATION_TESTING.md): Postman and frontend integration acceptance scenarios.
 
 If this design conflicts with the governing documents, their established precedence applies until the inconsistency is explicitly resolved and recorded.
 
@@ -210,7 +211,7 @@ Suspension must:
 - Invalidate applicable outstanding security credentials.
 - Preserve the account identifier and profile.
 - Preserve relevant historical security audit records.
-- Enforce the last-active-administrator safeguard.
+- Enforce the authentication-eligible-administrator safeguard.
 
 Account suspension and related security-state mutations must be atomic.
 
@@ -222,48 +223,131 @@ Authorized system administrators may restore eligible suspended accounts to the 
 
 Restoration does not reactivate previously revoked sessions or credentials.
 
-The restored account is subject to the required password-reset workflow before normal authentication is permitted.
+Restoration supports normal restoration and security restoration. The
+`require_password_reset` request flag defaults to `false`. If true, it sets the
+reset-required restriction; an existing restriction is never cleared by
+restoration. An active account without the restriction may authenticate with its
+existing password. An account with the restriction must complete password
+recovery before normal authentication is permitted.
 
 Restoration must preserve the account's existing identifier and applicable security history.
 
 ### 3.9 Mandatory password reset
 
-**Status:** Approved remediation — F-07.
+**Status:** Implemented — F-07.
 
-An authorized system administrator must be able to require a password reset independently of account suspension and restoration.
+An authorized system administrator may require a password reset
+independently of account suspension and restoration.
+
+The operation is exposed through:
+
+`POST /api/v1/users/{user_id}/require-password-reset`
+
+Active and suspended accounts are eligible for mandatory password
+reset. Pending accounts must complete account activation instead.
 
 The mandatory-reset operation must:
 
+- Revalidate administrator authentication and authorization after
+  acquiring the required concurrency locks.
 - Set the password-reset-required flag.
-- Preserve the account's lifecycle status.
-- Revoke existing login sessions and applicable outstanding recovery credentials.
-- Record the corresponding security audit event.
-- Apply relevant account eligibility and administrative safeguards.
+- Preserve the account's lifecycle status and existing password hash.
+- Revoke all existing non-revoked login sessions and invalidate
+  their authentication credentials.
+- Revoke outstanding password-reset, email-change, and
+  session-recovery credentials.
+- Preserve previously consumed and revoked credentials and their
+  historical lifecycle information.
+- Preserve unrelated accounts and their credentials.
+- Enforce the authentication-eligible-administrator safeguard.
+- Record the `user.password_reset_required` security audit event.
 - Perform the related mutations atomically.
 
-An active account subject to mandatory password reset must not receive ordinary login credentials until password recovery has been completed successfully.
+Login sessions revoked by this operation use the revocation reason
+`password_reset_required`.
 
-After successful password verification, login must return the established password-reset-required restriction.
+An administrator may require their own password reset only when
+another authentication-eligible system administrator remains.
 
-Incorrect passwords, unknown accounts, pending accounts, and suspended accounts must continue to follow the appropriate non-enumerating authentication-failure behavior.
+The operation is idempotent. Repeated authorized requests against
+an account already requiring password reset must not repeat
+credential invalidation, revoke newly issued recovery credentials,
+or create duplicate successful enforcement audit events.
 
-The existing administrator-assisted password-reset-link issuance workflow remains distinct from imposing a mandatory password reset.
+Successful enforcement, including an authorized idempotent request,
+returns HTTP `204 No Content`.
 
-Issuing a reset link alone must not implicitly impose the mandatory-reset restriction or revoke otherwise valid sessions.
+The operation does not issue a password-reset credential and does
+not depend on SMTP or public application URL configuration.
 
-### 3.10 Last-active-administrator safeguard
+An active account subject to mandatory password reset must not
+receive ordinary login credentials or session-recovery credentials
+until password recovery has been completed successfully.
 
-The server must preserve at least one active system administrator.
+After successful password verification and active-account
+validation, login returns HTTP `403 Forbidden` with the error code
+`PASSWORD_RESET_REQUIRED`.
 
-Operations that would remove the last active administrator through suspension, deletion, or future role demotion must be rejected.
+Incorrect passwords, unknown accounts, pending accounts, and
+suspended accounts continue to receive the generic authentication
+failure response.
 
-The safeguard applies to administrative self-actions as well as actions against other administrators.
+The administrator-assisted password-reset-link issuance workflow
+remains distinct from imposing a mandatory password reset.
 
-Concurrent administrative lifecycle operations must not collectively bypass the safeguard.
+Issuing a reset link alone must not implicitly impose the
+mandatory-reset restriction or revoke otherwise valid sessions.
 
-Suspension and deletion safeguards are implemented. Future system-role demotion operations must enforce the same invariant before being introduced.
+Successful password recovery clears the password-reset-required
+flag without changing the account's lifecycle status or
+reactivating previously revoked sessions and credentials.
 
-General administrator provisioning, promotion, and demotion workflows remain outside the currently implemented scope unless explicitly supported by an existing authorized operation.
+### 3.10 Authentication-eligible-administrator safeguard
+
+The server must preserve at least one authentication-eligible
+system administrator.
+
+An authentication-eligible administrator is an account that:
+
+- Has the `administrator` system role.
+- Has the `active` account status.
+- Does not require a mandatory password reset.
+
+Operations that would remove the last authentication-eligible
+administrator through suspension, permanent deletion, mandatory
+password-reset enforcement, or future role demotion must be
+rejected.
+
+The safeguard applies to administrative self-actions as well as
+actions against other administrators.
+
+Concurrent administrative lifecycle operations must not
+collectively bypass the safeguard.
+
+Suspension, permanent deletion, and mandatory password-reset
+enforcement use a shared account-lifecycle locking mechanism
+and administrator eligibility safeguard.
+
+An administrator who is already suspended or subject to mandatory
+password reset does not count toward the minimum required number
+of authentication-eligible administrators.
+
+A mandatory password-reset request rejected by this safeguard
+returns HTTP `409 Conflict` with the error code
+`LAST_ADMINISTRATOR`.
+
+The rejected operation records a
+`user.password_reset_required.denied` audit event with the reason
+`last_administrator` after the rejected mutation transaction
+has been rolled back.
+
+Suspension, permanent deletion, and mandatory password-reset
+safeguards are implemented. Future system-role demotion operations
+must enforce the same invariant before being introduced.
+
+General administrator provisioning, promotion, and demotion
+workflows remain outside the currently implemented scope unless
+explicitly supported by an existing authorized operation.
 
 ### 3.11 Permanent account deletion
 
@@ -275,7 +359,7 @@ Pending, active, and suspended accounts may be deleted, subject to applicable sa
 
 Suspension is not a prerequisite for deletion.
 
-An administrator may delete their own account only when the last-active-administrator invariant and other applicable deletion requirements remain satisfied.
+An administrator may delete their own account only when the authentication-eligible-administrator invariant and other applicable deletion requirements remain satisfied.
 
 The deletion operation must:
 
@@ -532,15 +616,24 @@ Account restrictions that are disclosed to the client must be evaluated consiste
 
 Password-reset-required and active-session-limit responses must only be disclosed after successful password verification and appropriate account-state validation.
 
-The independent mandatory-password-reset restriction remains subject to F-07 remediation.
+The independent mandatory-password-reset restriction is implemented
+under F-07. It takes precedence over session-limit evaluation
+and session-recovery credential issuance.
 
 #### Login timing mitigation
 
-**Status:** Approved remediation — F-13.
+**Status:** Implemented — F-13.
 
 Login attempts against nonexistent accounts or accounts without a stored password hash must perform appropriate dummy password-verification work before returning invalid-credential responses.
 
 Dummy verification must never authenticate an account or authorize credential issuance.
+
+The login operation verifies a fixed synthetic Argon2id hash using the existing
+password verifier and discards the result. It preserves the generic failure
+response, F-09 audit attribution and transaction boundaries. No dummy verification
+is added for malformed email input rejected before lookup or for non-login
+password verification. The fixed hash must be kept compatible with the hashing
+policy; regression tests check its parameters.
 
 The rationale, alternatives, and limitations are recorded in DEC-001 of `ARCHITECTURE_DECISION_RECORD.md`.
 
@@ -660,7 +753,20 @@ Retained expired and revoked session records may be exposed as permitted session
 
 Session history must distinguish the current session where applicable.
 
-User-initiated session revocations require the additional audit coverage approved under F-08.
+User-initiated session revocation audit coverage is implemented
+under F-08.
+
+Successful session revocations and their corresponding security
+audit records must be persisted within the same application
+transaction.
+
+Revoking other sessions preserves the current session and
+outstanding session-recovery credentials.
+
+Revoking all sessions includes the current session and invalidates
+outstanding session-recovery credentials.
+
+The audit event contracts are defined in Section 17.3.
 
 ### 10.10 Restricted session-limit recovery
 
@@ -1025,7 +1131,7 @@ Concurrency-sensitive operations include:
 
 - Initial administrator bootstrap.
 - Normalized email uniqueness.
-- Last-active-administrator protection.
+- Authentication-eligible-administrator protection.
 - Account activation and invitation replacement.
 - Login-session limits.
 - Refresh-token rotation.
@@ -1125,7 +1231,7 @@ User-management validation must cover:
 3. Normalized email uniqueness.
 4. Invitation expiration and replacement.
 5. Account suspension, restoration, and mandatory password-reset restrictions.
-6. Last-active-administrator protection.
+6. Authentication-eligible-administrator protection.
 7. Permanent account deletion and preservation of security history.
 8. Password policy and password hashing.
 9. Authenticated password changes.
@@ -1148,7 +1254,7 @@ User-management validation must cover:
 
 Approved pending functionality must be validated when its implementation is completed.
 
-Deferred login-abuse controls and audit-log retrieval require corresponding acceptance coverage when implemented.
+Deferred login-abuse controls, audit-log retrieval and other deferred improvements require corresponding acceptance coverage when implemented. Client integration evidence is tracked in `CLIENT_INTEGRATION_TESTING.md` and does not replace server regression or operational validation.
 
 ### 14.2 Future project authorization coverage
 
@@ -1221,6 +1327,7 @@ The following work is explicitly deferred:
 | DW-001 | Application-level login rate limiting and associated abuse-prevention safeguards |
 | DW-002 | Authorized administrative audit-log retrieval API |
 | DW-003 | Users-feature architectural refinement |
+| DW-004 | Invitation delivery reliability and retry semantics |
 
 The authoritative deferred-work scope, sequencing, and completion requirements are maintained in `DEFERRED_WORK.md`.
 
@@ -1228,22 +1335,58 @@ Deferred functionality must not be represented as implemented.
 
 ### 15.3 Approved RS-003 remediation
 
-The following acceptance-review findings require approved remediation:
+The following acceptance-review findings are included in the
+approved RS-003 remediation scope:
 
-| Finding | Subject |
-| --- | --- |
-| F-07 | Independent mandatory password-reset operation and login restriction |
-| F-02 | Audit coverage for denied last-administrator suspension |
-| F-08 | Audit coverage for user-initiated session revocations |
-| F-09 | Missing account-creation, activation, and login audit events |
-| F-11 | Sensitive configuration-validation error redaction |
-| F-12 | Independent database-readiness endpoint |
-| F-13 | Login password-verification timing mitigation |
-| F-14 | Database statement-parameter redaction |
+| Finding | Subject | Status |
+| --- | --- | --- |
+| F-07 | Independent mandatory password-reset operation and login restriction | Implemented |
+| F-02 | Audit coverage for denied last-administrator suspension | Implemented |
+| F-08 | Audit coverage for user-initiated session revocations | Implemented |
+| F-09 | Missing account-creation, activation, and login audit events | Implemented |
+| F-11 | Sensitive configuration-validation error redaction | Implemented |
+| F-12 | Independent database-readiness endpoint | Implemented |
+| F-13 | Login password-verification timing mitigation | Implemented |
+| F-14 | Database statement-parameter redaction | Implemented |
 
-These items remain subject to implementation, appropriate regression coverage, and acceptance verification.
+All approved remediation items are implemented and have passed automated
+regression validation and scoped local operational acceptance (section 15.4).
 
-They are not additional future-feature design decisions.
+These items are not additional future-feature design decisions.
+
+### 15.4 Development acceptance reconciliation
+
+The A-02 review of the original 30 RS-003 acceptance criteria at revision
+`428612454c36861a694c97d1cbf661bb4929baa5` classified 25 as accepted within the
+approved implementation scope (AC-01–19, AC-23–27 and AC-29), two as having
+completed remediation but awaiting operational evidence (AC-28 and AC-30), and
+three as intentionally deferred (AC-20–22 under DW-001). AC-23 acceptance
+covers event recording and retention, not the deferred DW-002 retrieval API.
+The baseline GitHub CI run passed 1,331 tests.
+
+A-04 local smoke testing on 2026-12-05 at revision
+`eb007258c9470846429bc4914a2c3a3d47b57d89` passed all six scoped scenarios,
+with additional successful SMTP password recovery. AC-28 and AC-30 are
+accepted within the development scope on the basis of this evidence and the
+verified regression suite. The final development classification is 27 accepted,
+zero partially accepted and three intentionally deferred (AC-20–22).
+The evidence and accepted limitations are recorded in section 7.1 of
+`OPERATIONAL_VALIDATION.md`. Approval of this record does not establish
+completion of comprehensive API, frontend or production validation.
+
+These classifications are not production certification or evidence that each
+live scenario has been executed. Apply the current approved requirements where
+original wording has been superseded. In particular, AC-06 protects the last
+**authentication-eligible** administrator; AC-11 follows the current email-change
+session-revocation policy rather than the original session-preservation wording.
+Future resource ownership and project authorization remain outside RS-003.
+
+A-01 observations A01-01, A01-02 and A01-03 are tracked in DW-003, DW-001 and
+DW-004 respectively. Integration scenario CIT-001 records client refresh-token
+coordination; it is not a server defect. Outstanding operational checks and
+deployment-specific obligations remain in `OPERATIONAL_VALIDATION.md`.
+Reassess any newly established critical security, data-integrity or fundamental
+authentication defect before merge.
 
 ## 16. Implementation sequence and change control
 
@@ -1322,14 +1465,140 @@ The established audit policy covers security-relevant events relating to:
 - Authentication restricted by active-session limits.
 - Relevant denied administrative operations.
 
-Not all agreed audit events are currently implemented.
+Account creation, activation, and password-login audit coverage
+is implemented under F-09:
 
-Missing audit coverage identified during the RS-003 acceptance review remains subject to approved remediation:
+| Operation | Audit action | Actor | Target | Event metadata |
+| --- | --- | --- | --- | --- |
+| Initial administrator bootstrap | `user.created` | None | Created account | `source`: `bootstrap` |
+| Administrator creates account | `user.created` | Administrator | Created account | `source`: `administrator` |
+| Account activation | `user.activated` | Activating user | Activating user | Empty |
+| Successful login | `user.login.succeeded` | Verified user | Verified user | `session_id` (string) |
+| Invalid credentials | `user.login.failed` | None | Known account, otherwise None | `reason`: `invalid_credentials` |
+| Session limit reached | `user.login.session_limit_reached` | Verified user | Verified user | `active_session_count`, `max_active_sessions` |
+| Mandatory password-reset restriction | `user.login.password_reset_required` | Verified user | Verified user | Empty |
 
-- F-02: Denied last-administrator suspension.
-- F-08: Self-service session revocation events.
-- F-09: Account creation, activation, and login events.
-- F-07: Mandatory password-reset event.
+Account creation, activation, normal login credential issuance,
+and session-recovery credential issuance must commit atomically
+with their corresponding audit events. Failed audit persistence
+must roll back the associated mutations and propagate.
+
+Invalid credentials (including malformed email addresses reaching
+the application operation) and mandatory-reset restrictions are
+recorded in separate transactions after the rejected authentication
+transaction ends. No authenticated actor is attributed to invalid
+credentials. Unknown accounts have no fabricated target identifier.
+All invalid-credential failures use the same public error and generic
+audit reason, regardless of account existence or eligibility.
+
+Rejected creation and activation requests do not generate successful
+creation or activation events. Session-limit restriction records
+issuance of a restricted recovery credential, not a successful
+normal login. Mandatory-reset restriction precedes session-limit
+evaluation and does not issue either credential type.
+
+Account creation audit records describe persisted accounts, not
+subsequent invitation delivery. Initial bootstrap creates an active
+administrator and records creation without a separate activation event.
+
+This password-login contract applies to the session-establishing
+application operation, not HTTP payload validation, refresh, session
+recovery or privileged CLI password verification. No raw credentials,
+credential digests, email addresses or private profile data are
+included in these events. Gateway abuse controls and independent
+audit retention remain necessary; application-level login abuse protection
+remains deferred under DW-001.
+
+Denied last-administrator suspension audit coverage is
+implemented under F-02.
+
+The `user.suspension.denied` audit event records suspension
+attempts rejected by the authentication-eligible-administrator
+safeguard.
+
+The event records the initiating administrator, the target
+account, and the metadata reason `last_administrator`.
+
+The denial audit must be persisted in a separate transaction
+after the rejected suspension transaction has been rolled back.
+
+Denied suspension must preserve the existing account state
+and authentication credentials.
+
+Authorization failures and other suspension eligibility
+failures must not generate this safeguard-specific audit event.
+
+Denial-audit persistence failures must propagate without
+changing the target account or its authentication credentials.
+
+Mandatory password-reset audit coverage is implemented under
+F-07:
+
+- `user.password_reset_required`: Successful mandatory
+  password-reset enforcement, recorded atomically with the
+  associated account and credential mutations.
+- `user.password_reset_required.denied`: Enforcement rejected
+  by the last-administrator safeguard, recorded separately
+  after the rejected mutation transaction has been rolled back.
+
+Successful enforcement does not require additional event
+metadata. Denied enforcement records the reason
+`last_administrator`.
+
+Authorized idempotent enforcement requests do not create
+duplicate successful enforcement audit events.
+
+Self-service session revocation audit coverage is implemented
+under F-08:
+
+| Operation | Audit action | Event metadata |
+| --- | --- | --- |
+| Logout | `user.session.logout` | `session_id` |
+| Individual session revocation | `user.session.revoked` | `session_id` |
+| Revoke other sessions | `user.sessions.others_revoked` | `revoked_count` |
+| Revoke all sessions | `user.sessions.revoked` | `revoked_count`, `revoked_recovery_count` |
+
+For self-service revocation events, the authenticated user's
+identifier is recorded as both the actor and the target.
+
+Individual session revocation records the affected session
+identifier as a string.
+
+Bulk session revocation records one aggregate audit event per
+successful operation rather than one event per revoked session.
+
+The `revoked_count` metadata value records the number of login
+sessions revoked by the operation.
+
+The `revoked_recovery_count` metadata value records the number
+of previously unconsumed and non-revoked session-recovery
+credentials invalidated by the revoke-all-sessions operation.
+
+Revoking other sessions does not invalidate outstanding
+session-recovery credentials.
+
+Revoking an already-revoked or expired individual session and
+revoking other sessions when none are eligible are idempotent
+operations that do not generate additional audit events.
+
+Requests rejected because of invalid authentication, missing
+sessions, or session ownership restrictions must not generate
+successful session revocation audit events.
+
+Logout and revoke-all-sessions invalidate the requesting
+session. Repeated requests using the invalidated access
+credential must be rejected.
+
+Successful session revocation, applicable recovery-credential
+revocation, and audit persistence must occur within the same
+application transaction.
+
+Audit persistence failures must propagate and roll back all
+associated credential mutations.
+
+Session revocation audit metadata must not contain raw
+credentials, credential digests, passwords, or unrelated
+private account information.
 
 Exact event names and metadata contracts must remain consistent with their corresponding implementation and approved remediation decisions.
 
@@ -1522,7 +1791,29 @@ Configuration-validation errors must not unnecessarily expose sensitive input va
 
 Database diagnostic output must not unnecessarily expose bound SQL statement parameters.
 
-The approved remediation for these requirements is tracked under F-11 and F-14.
+F-11 is implemented: settings validation hides input values in rendered
+Pydantic errors. Application startup and online migrations use a shared
+configuration loader that rejects invalid configuration with a fixed diagnostic,
+without chaining the original validation or settings-source exception.
+Administrator CLI commands retain their generic configuration error messages
+and also handle settings-source errors.
+
+Structured validation errors and custom validation messages may still contain
+sensitive data. Operational entry points must not log or serialize raw validation
+exceptions, their structured details, or their original input values. Diagnostic
+systems that capture local variables require separate deployment safeguards.
+
+F-14 is implemented: the shared engine factory unconditionally enables
+SQLAlchemy's `hide_parameters=True` for the application, administrator CLI,
+and online migrations. This hides bound parameter representations in SQLAlchemy
+statement logs and rendered statement exceptions while retaining SQL structure.
+It does not change query execution or transaction behavior.
+
+Raw exception attributes (including `.params` and `.orig`), driver messages,
+SQL literals, query result logging, server-side logs and local-variable capture
+are not sanitized by this setting. Do not log or serialize raw exception data,
+sensitive SQL literals or query results. Configure diagnostic systems and
+PostgreSQL logging separately to protect sensitive information.
 
 Database driver and server-side diagnostic output must also be handled appropriately. Statement-parameter redaction alone is not a universal guarantee that every database error is free of sensitive information.
 
@@ -1541,7 +1832,18 @@ Verify:
 - Trusted proxy and secure transport configuration.
 - Sensitive-information protection.
 
-The separate database-readiness endpoint remains subject to approved remediation under F-12.
+F-12 is implemented. The unauthenticated `/ready` endpoint uses the application-managed
+PostgreSQL engine independently of `/health`. A successful `SELECT 1` probe returns
+HTTP 200; connection, pool and SQL execution failures return a generic HTTP 503
+without raw database diagnostics. Both readiness responses prohibit caching.
+The probe releases its connection, and subsequent successful probes recover without
+an application restart. Readiness does not establish migration or schema consistency.
+
+Connection establishment and pool acquisition timeouts apply to the shared engine
+(defaults: three seconds each). The readiness transaction uses a local statement
+timeout (default: two seconds) that is reset when the transaction ends. These
+configurable limits are not an end-to-end HTTP deadline; operational probe deadlines
+and outage/recovery validation remain required.
 
 Operational validation procedures and deployment-specific checks are maintained in `OPERATIONAL_VALIDATION.md`.
 

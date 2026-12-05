@@ -10,7 +10,7 @@ from uuid6 import uuid7
 
 from restling_server.core.dependencies import get_db_session
 from restling_server.main import app
-from restling_server.users.models import OneTimeToken, User
+from restling_server.users.models import AuditLog, OneTimeToken, User
 from restling_server.users.passwords import verify_password
 from restling_server.users.service import issue_activation_token
 
@@ -113,6 +113,16 @@ def test_activation_endpoint_activates_user_and_rejects_replay(
 
             assert len(tokens) == 1
             assert tokens[0].consumed_at is not None
+
+            audits = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == user_id,
+                    AuditLog.action == "user.activated",
+                )
+            ).all()
+            assert len(audits) == 1
+            assert audits[0].actor_user_id == user_id
+            assert audits[0].event_metadata == {}
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)

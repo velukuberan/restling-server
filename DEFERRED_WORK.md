@@ -94,6 +94,31 @@ Re-evaluate AC-20, AC-21, and AC-22 against the original RS-003 requirements.
 
 Complete appropriate unit, PostgreSQL integration, API, concurrency, and deployment validation before marking this item as completed.
 
+### Password-recovery identifier privacy (A01-02)
+
+**Severity:** Low — defence in depth.
+
+The password-recovery rate-limit email key currently uses an unkeyed SHA-256
+digest of the normalized email address. It avoids storing the raw address in
+the key, but predictable email addresses may be matched against known or
+guessed addresses if rate-limit records are exposed.
+
+Evaluate a purpose-specific keyed digest for password-recovery identifiers as
+part of DW-001's identifier-protection and key-rotation design. This is a privacy
+improvement, not a confirmed violation of the existing recovery contract.
+Existing recovery throttling and retention must remain active.
+
+Affected paths: `src/restling_server/users/service.py`, `users/models.py`,
+`core/config.py` (under `src/restling_server/`), applicable Alembic migrations
+and password-recovery tests.
+
+Before implementation, define migration or expiry of existing counters and
+rotation semantics so that a key change cannot silently bypass active limits.
+Verify purpose separation, shared-worker consistency, absence of raw identifiers
+in stored keys, safe rotation and preservation of existing recovery responses
+and abuse-prevention behaviour. No new secret configuration is introduced by
+this documentation update.
+
 ## DW-002 — Administrator audit-log retrieval API
 
 **Status:** Deferred
@@ -139,7 +164,7 @@ Verify administrator authorization, pagination, historical identity preservation
 
 **Origin:** RS-003 architecture and code quality review
 
-**Finding:** F-15
+**Findings:** F-15, F-16, F-17; A01-01
 
 ### Background
 
@@ -257,3 +282,95 @@ Infrastructure initialization at the CLI composition boundary remains permitted.
 Existing CLI commands, arguments, output contracts, authorization policies, transaction boundaries, advisory locks, and concurrency guarantees must be preserved.
 
 This refinement must be implemented alongside F-15 and F-16 without introducing an additional architectural layer.
+
+### HTTP adapter authorization and transaction ownership (A01-01)
+
+**Severity:** Medium — architectural and concurrency concern.
+
+Some HTTP operations, including account creation, suspension and restoration,
+authenticate the caller in an adapter transaction before invoking a separate
+application operation. Application operations also enforce relevant eligibility
+checks, but this split can complicate reasoning about concurrent credential
+invalidation. No exploitable authorization bypass was established by A-01.
+
+This observation extends the existing F-16 HTTP adapter refinement; it is not a
+new architectural layer or an independent refactoring milestone. Review the
+corresponding CLI boundaries together with F-17.
+
+Affected paths: `src/restling_server/users/routes.py`, `users/service.py`,
+`users/cli.py` (under `src/restling_server/`), `ARCHITECTURE.md` and associated
+API/database concurrency tests.
+
+Keep existing authorization checks active. Before refactoring, verify whether
+in-flight privileged operations can proceed after credential revocation,
+expiration or loss of administrator eligibility. If a release-blocking bypass
+is established, reassess the deferral promptly. Align application-owned
+transactions, lock acquisition and authorization revalidation with the existing
+stronger account-deletion pattern where appropriate. Preserve API and CLI
+contracts, audit semantics and established lock ordering. Add targeted
+concurrency regression coverage for the applicable invalidation scenarios.
+
+## DW-004 — Invitation delivery reliability and retry semantics
+
+**Status:** Deferred
+
+**Origin:** RS-003 cumulative architecture and security review (A-01)
+
+**Finding:** A01-03
+
+**Severity:** Low — workflow reliability.
+
+**Related acceptance criterion:** AC-27
+
+### Background
+
+The SMTP invitation operation commits issuance or replacement of the activation
+credential before submitting the message. If delivery fails, the account remains
+pending, but the previous invitation may already be invalidated and the newly
+issued credential may not have reached its recipient. The pending-account
+email-correction workflow uses a different delivery/finalization sequence.
+SMTP and PostgreSQL cannot participate in a single atomic transaction.
+
+### Reason for deferral
+
+Existing replacement invitations provide a recovery path. No release-blocking
+security defect was established. Observe actual administrator retry behaviour
+through Postman and frontend integration before selecting a design change.
+
+### Current safeguards
+
+- Preserve the pending account on delivery failure and report the failure.
+- Replacement invitations invalidate previous usable activation credentials.
+- Do not retain raw activation credentials in the database or expose them
+  outside authorized delivery workflows.
+- Keep SMTP communication outside an active database transaction.
+
+### Future implementation requirements
+
+Evaluate retry behaviour, ambiguous delivery outcomes, concurrent replacements
+and the effect of failed delivery on prior invitations. Document the selected
+credential lifecycle and client-visible failure/retry contract. Prefer the
+smallest compatible change; do not introduce an outbox, message broker or
+background worker without concrete requirements and architectural review.
+
+### Affected repository paths
+
+- `src/restling_server/users/invitations.py`
+- `src/restling_server/users/service.py`
+- `src/restling_server/users/routes.py`
+- Associated invitation, account lifecycle and API integration tests.
+
+### Implementation prerequisites
+
+Complete applicable Postman and frontend invitation tests, including SMTP
+failure and administrator retry. Review actual failure evidence before
+selecting a solution.
+
+### Completion criteria
+
+Verify failed and ambiguous SMTP outcomes, successful retry, concurrent
+replacement, pending-account preservation, credential expiration and
+invalidation, and safe error responses. Ensure at most one usable activation
+credential remains and no unintended credential disclosure occurs. Preserve
+existing account and transaction invariants and document the resulting API
+and client behaviour.

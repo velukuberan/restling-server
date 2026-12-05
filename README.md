@@ -10,7 +10,7 @@ Restling Server is independent of the Restling client's HTTP request-execution e
 
 ## Project Status
 
-The RS-003 user-management implementation establishes the server's identity and authentication foundation. Final acceptance, approved remediation, operational validation, and initial frontend integration remain in progress.
+The RS-003 user-management implementation establishes the server's identity and authentication foundation. All eight approved remediation findings are implemented and the scoped local operational smoke tests passed. Development acceptance covers 27 of 30 original criteria; three remain intentionally deferred. Comprehensive API validation, frontend integration and deployment verification remain outstanding.
 
 ### Implemented capabilities
 
@@ -20,8 +20,10 @@ The RS-003 user-management implementation establishes the server's identity and 
 - SMTP and manual account invitations.
 - Account activation and invitation replacement.
 - Account suspension, restoration, and permanent deletion.
+- Authentication-eligible-administrator protection.
 - User profile management.
 - Argon2id password hashing and password-policy enforcement.
+- Dummy password verification for unknown accounts and accounts without password hashes (DEC-001).
 - Email-based authentication.
 - Opaque access and refresh credentials.
 - Refresh-token rotation and replay detection.
@@ -30,24 +32,27 @@ The RS-003 user-management implementation establishes the server's identity and 
 - Restricted session-limit recovery.
 - Authenticated password changes.
 - SMTP-based and administrator-assisted password recovery.
+- Independent mandatory password-reset enforcement.
 - Self-service email-address verification.
 - Administrative email-address management.
 - Password-recovery and email-change abuse protection.
 - Security audit recording and retention.
+- SQLAlchemy bound statement-parameter redaction in the shared database engine.
 - Authentication-data maintenance through a dedicated administrator CLI.
 - Automated unit, API, CLI, and PostgreSQL integration tests.
 
 ### Outstanding acceptance work
 
-The approved RS-003 remediation includes:
+All eight approved RS-003 remediation findings have been implemented.
+The 1,331-test regression suite and six local operational smoke tests passed,
+with additional successful SMTP password recovery. Remaining operational
+checks and their development acceptance disposition are recorded in
+[`OPERATIONAL_VALIDATION.md`](OPERATIONAL_VALIDATION.md), section 7.1.
+Comprehensive API and frontend validation and production deployment verification
+remain outstanding.
 
-- Independent mandatory password-reset enforcement.
-- Additional security audit coverage.
-- Login password-verification timing mitigation.
-- Sensitive configuration and database diagnostic redaction.
-- Independent database readiness reporting.
-
-These requirements must not be treated as completed until their implementation and acceptance verification are complete.
+Detailed remediation status is maintained in
+[`docs/architecture/USER_ROLE_MANAGEMENT.md`](docs/architecture/USER_ROLE_MANAGEMENT.md).
 
 ### Deferred implementation
 
@@ -56,6 +61,7 @@ The following work is tracked in [`DEFERRED_WORK.md`](DEFERRED_WORK.md):
 - DW-001 — Application-level login rate limiting.
 - DW-002 — Administrative audit-log retrieval API.
 - DW-003 — Users-feature architectural refinement.
+- DW-004 — Invitation delivery reliability and retry semantics.
 
 Projects, collections, environments, project-scoped authorization, and synchronization remain future development milestones.
 
@@ -211,13 +217,14 @@ The development server is available at:
 | Resource | URL |
 | --- | --- |
 | Process health check | http://127.0.0.1:8000/health |
+| Database readiness check | http://127.0.0.1:8000/ready |
 | Interactive API documentation | http://127.0.0.1:8000/docs |
 | OpenAPI specification | http://127.0.0.1:8000/openapi.json |
 | Alternative API documentation | http://127.0.0.1:8000/redoc |
 
 The `/health` endpoint reports application process liveness. It does not establish database readiness.
 
-A separate `/ready` endpoint remains pending under the approved RS-003 remediation.
+The independent `/ready` endpoint verifies PostgreSQL connectivity and basic SQL execution.
 
 ### 8. Bootstrap the first administrator
 
@@ -380,6 +387,10 @@ Application configuration is loaded from environment variables and the configure
 
 The canonical configuration example is [`.env.example`](.env.example).
 
+Invalid configuration prevents application startup, online migrations, and
+administrator CLI operations. Operational diagnostics omit raw configuration
+inputs and report a generic configuration error.
+
 ### Database configuration
 
 | Environment variable | Development example |
@@ -389,6 +400,15 @@ The canonical configuration example is [`.env.example`](.env.example).
 | `POSTGRES_DB` | `restling_dev` |
 | `POSTGRES_USER` | `restling` |
 | `POSTGRES_PASSWORD` | Deployment-specific secret |
+| `RESTLING_DATABASE_CONNECT_TIMEOUT_SECONDS` | `3` |
+| `RESTLING_DATABASE_POOL_TIMEOUT_SECONDS` | `3` |
+| `RESTLING_DATABASE_READINESS_TIMEOUT_SECONDS` | `2` |
+
+The connection establishment timeout must be at least two seconds (libpq minimum).
+Pool acquisition and readiness statement timeouts must be positive integers;
+the readiness timeout must not exceed 2,147,483 seconds (PostgreSQL's millisecond limit).
+Connection and pool timeouts apply to the shared engine, including CLI and migration
+connections. The statement timeout applies only within the readiness transaction.
 
 Use appropriately restricted database credentials for each environment.
 
@@ -773,7 +793,15 @@ The user must authenticate again after completing password recovery.
 
 Issuing an administrator-assisted reset link alone does not revoke existing valid sessions or impose a mandatory password-reset restriction.
 
-The independent administrative mandatory-reset operation remains pending under the approved RS-003 remediation.
+The independent administrative mandatory-reset operation is implemented under F-07:
+
+`POST /api/v1/users/{user_id}/require-password-reset`
+
+An authorized administrator may require a reset for an active or suspended
+account, subject to the last authentication-eligible administrator safeguard.
+A successful request returns HTTP 204, revokes existing sessions and applicable
+outstanding credentials, and blocks ordinary login until password recovery
+succeeds. The operation does not itself issue a reset link.
 
 ### Email-address changes
 
@@ -828,9 +856,13 @@ Suspension prevents authentication and invalidates existing sessions and applica
 
 Restoration does not reactivate previously revoked sessions.
 
-Restored accounts are subject to the required password-reset workflow before ordinary authentication is permitted. Complete enforcement of the mandatory-reset restriction remains subject to the approved RS-003 remediation.
+Restoration can require password reset through `require_password_reset` (default
+`false`). An existing reset-required restriction is never silently cleared.
+Normal restoration permits authentication with the existing password when no
+restriction applies; security restoration blocks ordinary login until password
+recovery succeeds. Mandatory reset enforcement is implemented under F-07.
 
-The server prevents administrative lifecycle operations from removing the last active system administrator.
+The server prevents administrative lifecycle operations from removing the last authentication-eligible system administrator.
 
 ## Authentication and Session Management
 
@@ -922,7 +954,7 @@ The request requires a valid administrator access token and does not require a r
 | `401` | `UNAUTHORIZED` | Missing, invalid, or expired authentication |
 | `403` | `FORBIDDEN` | Administrator privileges are required |
 | `404` | `USER_NOT_FOUND` | Target account does not exist |
-| `409` | `LAST_ADMINISTRATOR` | Deletion would remove the last active administrator |
+| `409` | `LAST_ADMINISTRATOR` | Deletion would remove the last authentication-eligible administrator |
 | `422` | `VALIDATION_ERROR` | Invalid request data |
 
 ### Deletion safeguards
@@ -930,8 +962,8 @@ The request requires a valid administrator access token and does not require a r
 - Pending, active, and suspended accounts can be deleted.
 - Account suspension is not a prerequisite for deletion.
 - Ordinary users cannot delete their own or other accounts.
-- Administrators can delete their own accounts only when another active system administrator remains.
-- Concurrent lifecycle operations cannot remove the last active administrator.
+- Administrators can delete their own accounts only when another authentication-eligible system administrator remains.
+- Concurrent lifecycle operations cannot remove the last authentication-eligible administrator.
 - Authentication is revalidated after acquiring the required account and session locks.
 
 ### Authentication data and audit retention
@@ -985,7 +1017,18 @@ Audit records retain applicable historical actor and target identifiers independ
 
 Audit retention defaults to 365 days and is configurable.
 
-Additional audit coverage for account creation, activation, authentication, self-service session revocation, and denied last-administrator suspension remains subject to approved RS-003 remediation.
+Security audit coverage includes logout, individual self-service
+session revocation, revocation of other sessions, revocation of
+all sessions, and denied last-administrator suspension.
+
+Successful self-service session revocation audit records are
+persisted atomically with the corresponding credential mutations.
+
+Account creation (including administrator bootstrap), account
+activation, successful and failed password login, and login
+restrictions are audited. Successful credential issuance and
+its audit event commit together, while rejected login attempts
+are audited independently after the authentication transaction ends.
 
 A dedicated administrative audit-log retrieval API remains deferred under DW-002.
 
@@ -1220,7 +1263,34 @@ GET /health
 
 Process liveness must not be interpreted as proof that PostgreSQL is reachable or that the deployment is ready to serve database-backed operations.
 
-A separate database-readiness endpoint is pending under approved RS-003 remediation.
+The independent database-readiness endpoint is available at:
+
+```text
+GET /ready
+```
+
+It requires no authentication. A successful probe returns HTTP 200:
+
+```json
+{"status": "ready", "service": "restling-server"}
+```
+
+An unavailable database returns HTTP 503:
+
+```json
+{"error": {"code": "DATABASE_UNAVAILABLE", "message": "Database is unavailable."}}
+```
+
+Both responses use `Cache-Control: no-store`. The probe uses the application-managed
+engine, executes `SELECT 1` with a transaction-local statement timeout, releases its
+connection and retries naturally on the next request. It does not validate migrations
+or schema consistency. Database exception details are not returned to the caller.
+
+Connection establishment, pool acquisition and readiness statement timeouts are
+configurable (defaults: 3, 3 and 2 seconds). These are separate limits, not a hard
+end-to-end HTTP deadline: network stalls, DNS, pool pre-ping and setup/cleanup may
+extend the response time. Configure deployment-level probe deadlines and monitoring
+frequency accordingly. See `OPERATIONAL_VALIDATION.md`.
 
 ### Operational verification
 
@@ -1295,6 +1365,7 @@ When these documents conflict, their established precedence applies.
 | [Architecture Decision Record](ARCHITECTURE_DECISION_RECORD.md) | Significant engineering decisions, rationale, alternatives, and consequences |
 | [Deferred Work](DEFERRED_WORK.md) | Intentionally postponed implementation and architectural refinement |
 | [Operational Validation](OPERATIONAL_VALIDATION.md) | Operational acceptance and deployment verification procedures |
+| [Client Integration Testing](CLIENT_INTEGRATION_TESTING.md) | Postman and frontend integration acceptance scenarios |
 | [Environment Configuration](.env.example) | Supported environment settings and configuration examples |
 
 ### API documentation
@@ -1313,10 +1384,10 @@ Restling Server evolves incrementally.
 
 The immediate priorities are:
 
-1. Complete the RS-003 acceptance review and approved remediation.
-2. Complete automated regression and operational validation.
+1. Preserve the RS-003 development acceptance baseline and track outstanding operational verification.
+2. Preserve the verified automated regression baseline.
 3. Validate the complete user-management API through an API client.
-4. Complete initial frontend integration.
+4. Continue initial frontend integration and record evidence in [`CLIENT_INTEGRATION_TESTING.md`](CLIENT_INTEGRATION_TESTING.md).
 5. Undertake the agreed users-feature architectural refinement.
 6. Establish project ownership, membership, and resource-authorization requirements.
 7. Introduce projects, collections, environments, and synchronization progressively.
