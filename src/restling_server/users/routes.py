@@ -105,6 +105,7 @@ from restling_server.users.service import (
     InvitationRevocationNotAllowedError,
     LastAdministratorError,
     PasswordResetNotAllowedError,
+    PasswordResetRequiredError,
     PasswordUnchangedError,
     ProfileUpdateNotAllowedError,
     SessionLimitReachedError,
@@ -137,6 +138,7 @@ from restling_server.users.service import (
     login_user,
     logout_session,
     refresh_session,
+    require_user_password_reset,
     reset_user_password,
     restore_user,
     revoke_administrator_user_session,
@@ -640,6 +642,18 @@ def login(
                 "error": {
                     "code": "INVALID_CREDENTIALS",
                     "message": "Invalid email address or password.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    except PasswordResetRequiredError:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "code": "PASSWORD_RESET_REQUIRED",
+                    "message": "Password reset is required before login.",
                 }
             },
             headers={"Cache-Control": "no-store"},
@@ -1969,6 +1983,83 @@ def reset_user_password_as_administrator(
     )
 
 
+@users_router.post(
+    "/{user_id}/require-password-reset",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+)
+def require_user_password_reset_as_administrator(
+    user_id: UUID,
+    credentials: LogoutCredentials,
+    session: DbSession,
+) -> Response:
+    """Require password recovery and revoke existing credentials."""
+    if credentials is None:
+        return unauthorized_logout_response()
+
+    try:
+        require_user_password_reset(
+            session,
+            access_token=credentials.credentials,
+            user_id=user_id,
+        )
+    except InvalidCredentialsError:
+        return unauthorized_logout_response()
+    except AdministratorPasswordResetNotAllowedError:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "code": "FORBIDDEN",
+                    "message": "Administrator privileges are required.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except UserNotFoundError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "USER_NOT_FOUND",
+                    "message": "User account not found.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except PasswordResetNotAllowedError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "PASSWORD_RESET_NOT_ALLOWED",
+                    "message": "Account is not eligible for password recovery.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except LastAdministratorError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "LAST_ADMINISTRATOR",
+                    "message": (
+                        "The last authentication-eligible administrator "
+                        "cannot be required to reset their password."
+                    ),
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return Response(
+        status_code=204,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @users_router.delete(
     "/{user_id}",
     status_code=204,
@@ -2024,7 +2115,9 @@ def delete_user_account(
             content={
                 "error": {
                     "code": "LAST_ADMINISTRATOR",
-                    "message": ("The last active administrator cannot be deleted."),
+                    "message": (
+                        "The last authentication-eligible administrator cannot be deleted."
+                    ),
                 }
             },
             headers={"Cache-Control": "no-store"},
@@ -2091,7 +2184,9 @@ def suspend_user_account(
             content={
                 "error": {
                     "code": "LAST_ADMINISTRATOR",
-                    "message": "The last active administrator cannot be suspended.",
+                    "message": (
+                        "The last authentication-eligible administrator cannot be suspended."
+                    ),
                 }
             },
             headers={"Cache-Control": "no-store"},

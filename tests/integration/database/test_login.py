@@ -19,6 +19,7 @@ from restling_server.users.passwords import hash_password
 from restling_server.users.service import (
     InvalidCredentialsError,
     LoginResult,
+    PasswordResetRequiredError,
     SessionRecoveryResult,
     login_user,
 )
@@ -86,20 +87,35 @@ def test_login_rejects_incorrect_password(
 
 
 @pytest.mark.parametrize(
-    ("status", "password_reset_required"),
+    (
+        "status",
+        "password_reset_required",
+        "correct_password",
+        "expected_error",
+    ),
     [
-        ("suspended", False),
-        ("active", True),
+        ("suspended", False, True, InvalidCredentialsError),
+        ("suspended", False, False, InvalidCredentialsError),
+        ("suspended", True, True, InvalidCredentialsError),
+        ("suspended", True, False, InvalidCredentialsError),
+        ("active", True, True, PasswordResetRequiredError),
+        ("active", True, False, InvalidCredentialsError),
     ],
 )
 def test_login_rejects_ineligible_account(
     test_engine: Engine,
     status: str,
     password_reset_required: bool,
+    correct_password: bool,
+    expected_error: type[Exception],
 ) -> None:
-    """Ineligible accounts cannot log in with valid credentials."""
+    """Ineligible accounts cannot obtain authentication credentials."""
     email = f"ineligible-login-{uuid7().hex}@example.com"
     password = "My secure login passphrase #8472"
+
+    attempted_password = (
+        password if correct_password else "An incorrect passphrase #9382"
+    )
 
     try:
         with Session(test_engine) as session:
@@ -114,19 +130,52 @@ def test_login_rejects_ineligible_account(
             )
 
             session.add(user)
+            session.flush()
+
+            user_id = user.id
+            original_password_hash = user.password_hash
+            original_updated_at = user.updated_at
+
             session.commit()
 
         with Session(test_engine) as session:
-            with pytest.raises(InvalidCredentialsError):
+            with pytest.raises(expected_error):
                 login_user(
                     session,
                     email=email,
-                    password=password,
+                    password=attempted_password,
                     access_token_expiry_minutes=15,
                     refresh_session_expiry_days=7,
                     max_active_sessions=2,
                     session_recovery_expiry_minutes=5,
                 )
+
+            assert not session.in_transaction()
+
+        with Session(test_engine) as session:
+            stored_user = session.get(User, user_id)
+
+            assert stored_user is not None
+            assert stored_user.status == status
+            assert stored_user.password_reset_required == password_reset_required
+            assert stored_user.password_hash == original_password_hash
+            assert stored_user.updated_at == original_updated_at
+
+            login_sessions = session.scalars(
+                select(LoginSession).where(
+                    LoginSession.user_id == user_id,
+                )
+            ).all()
+
+            assert login_sessions == []
+
+            recovery_tokens = session.scalars(
+                select(SessionRecoveryToken).where(
+                    SessionRecoveryToken.user_id == user_id,
+                )
+            ).all()
+
+            assert recovery_tokens == []
 
     finally:
         with test_engine.begin() as connection:
@@ -736,11 +785,17 @@ def test_login_rejects_malformed_email(
 
 
 @pytest.mark.parametrize(
-    "rejection", ["incorrect_password", "suspended", "forced_reset"]
+    ("rejection", "expected_error"),
+    [
+        ("incorrect_password", InvalidCredentialsError),
+        ("suspended", InvalidCredentialsError),
+        ("forced_reset", PasswordResetRequiredError),
+    ],
 )
 def test_ineligible_login_at_session_limit_does_not_issue_recovery(
     test_engine: Engine,
     rejection: str,
+    expected_error: type[Exception],
 ) -> None:
     """Only eligible accounts with correct credentials may obtain recovery."""
     email = f"recovery-rejected-{uuid7().hex}@example.com"
@@ -782,7 +837,7 @@ def test_ineligible_login_at_session_limit_does_not_issue_recovery(
             session.commit()
 
         with Session(test_engine) as session:
-            with pytest.raises(InvalidCredentialsError):
+            with pytest.raises(expected_error):
                 login_user(
                     session,
                     email=email,

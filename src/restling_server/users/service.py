@@ -98,6 +98,10 @@ class InvalidCredentialsError(Exception):
     """The supplied login credentials are invalid."""
 
 
+class PasswordResetRequiredError(Exception):
+    """The authenticated account requires password recovery."""
+
+
 class InvalidSessionRecoveryTokenError(Exception):
     """The session-recovery credential is invalid or no longer usable."""
 
@@ -175,7 +179,7 @@ class EmailChangeNotAllowedError(Exception):
 
 
 class LastAdministratorError(Exception):
-    """The operation would leave no active system administrator."""
+    """The operation would leave no authentication-eligible administrator."""
 
 
 class UserRestorationNotAllowedError(Exception):
@@ -2300,8 +2304,11 @@ def login_user(
         ):
             raise InvalidCredentialsError("Invalid email address or password.")
 
-        if user.status != "active" or user.password_reset_required:
+        if user.status != "active":
             raise InvalidCredentialsError("Invalid email address or password.")
+
+        if user.password_reset_required:
+            raise PasswordResetRequiredError("Password reset is required before login.")
 
         now = datetime.now(UTC)
 
@@ -2538,6 +2545,17 @@ def logout_session(
         login_session.refresh_token_hash = None
         login_session.revoked_at = now
         login_session.revocation_reason = "logout"
+
+        session.add(
+            AuditLog(
+                actor_user_id=login_session.user_id,
+                target_user_id=login_session.user_id,
+                action="user.session.logout",
+                event_metadata={
+                    "session_id": str(login_session.id),
+                },
+            )
+        )
 
         session.flush()
 
@@ -3283,6 +3301,17 @@ def revoke_user_session(
         target.revoked_at = now
         target.revocation_reason = "user_revoked"
 
+        session.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                action="user.session.revoked",
+                event_metadata={
+                    "session_id": str(target.id),
+                },
+            )
+        )
+
         session.flush()
 
 
@@ -3358,6 +3387,18 @@ def revoke_other_sessions(
             other.revoked_at = now
             other.revocation_reason = "user_revoked"
 
+        if other_sessions:
+            session.add(
+                AuditLog(
+                    actor_user_id=user.id,
+                    target_user_id=user.id,
+                    action="user.sessions.others_revoked",
+                    event_metadata={
+                        "revoked_count": len(other_sessions),
+                    },
+                )
+            )
+
         session.flush()
 
         return len(other_sessions)
@@ -3431,13 +3472,225 @@ def revoke_all_user_sessions(
             active_session.revoked_at = now
             active_session.revocation_reason = "user_revoked"
 
-        _revoke_session_recovery_tokens(
+        revoked_recovery_count = _revoke_session_recovery_tokens(
             session,
             user_id=user.id,
             now=now,
         )
 
+        if active_sessions or revoked_recovery_count:
+            session.add(
+                AuditLog(
+                    actor_user_id=user.id,
+                    target_user_id=user.id,
+                    action="user.sessions.revoked",
+                    event_metadata={
+                        "revoked_count": len(active_sessions),
+                        "revoked_recovery_count": revoked_recovery_count,
+                    },
+                )
+            )
+
         session.flush()
+
+
+def _ensure_administrator_remains(
+    session: Session,
+    *,
+    target: User,
+    error_message: str,
+) -> None:
+    """Preserve an authentication-eligible system administrator.
+
+    The caller must hold the account-lifecycle advisory lock.
+    """
+    if (
+        target.system_role != "administrator"
+        or target.status != "active"
+        or target.password_reset_required
+    ):
+        return
+
+    eligible_administrator_count = session.scalar(
+        select(func.count(User.id)).where(
+            User.system_role == "administrator",
+            User.status == "active",
+            User.password_reset_required.is_(False),
+        )
+    )
+
+    if eligible_administrator_count is None or eligible_administrator_count <= 1:
+        raise LastAdministratorError(error_message)
+
+
+def require_user_password_reset(
+    session: Session,
+    *,
+    access_token: str,
+    user_id: UUID,
+) -> None:
+    """Require password recovery and revoke existing credentials."""
+    token_digest = hash_token(access_token)
+    authenticated_actor_id: UUID | None = None
+
+    try:
+        with session.begin():
+            # Serialize operations affecting administrator eligibility.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
+                {
+                    "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
+                    "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
+                },
+            )
+
+            actor_id = session.scalar(
+                select(LoginSession.user_id)
+                .join(
+                    AccessToken,
+                    AccessToken.session_id == LoginSession.id,
+                )
+                .where(AccessToken.token_hash == token_digest)
+            )
+
+            if actor_id is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            # Lock both accounts in a consistent order.
+            locked_users = session.scalars(
+                select(User)
+                .where(User.id.in_([actor_id, user_id]))
+                .order_by(User.id)
+                .with_for_update()
+            ).all()
+
+            users_by_id = {user.id: user for user in locked_users}
+
+            actor = users_by_id.get(actor_id)
+            target = users_by_id.get(user_id)
+
+            if actor is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            # Lock the actor's session before revalidating authentication.
+            current_session_id = session.scalar(
+                select(LoginSession.id)
+                .join(
+                    AccessToken,
+                    AccessToken.session_id == LoginSession.id,
+                )
+                .where(
+                    LoginSession.user_id == actor.id,
+                    AccessToken.token_hash == token_digest,
+                )
+                .with_for_update(of=LoginSession)
+            )
+
+            if current_session_id is None:
+                raise InvalidCredentialsError("Invalid access credential.")
+
+            actor = authenticate_access_token(
+                session,
+                access_token=access_token,
+            )
+
+            authenticated_actor_id = actor.id
+
+            if actor.system_role != "administrator":
+                raise AdministratorPasswordResetNotAllowedError(
+                    "Administrator privileges are required."
+                )
+
+            if target is None:
+                raise UserNotFoundError("User account not found.")
+
+            if target.status not in ("active", "suspended"):
+                raise PasswordResetNotAllowedError(
+                    "Account is not eligible for password recovery."
+                )
+
+            # Preserve newly issued recovery credentials on repeated requests.
+            if target.password_reset_required:
+                return
+
+            _ensure_administrator_remains(
+                session,
+                target=target,
+                error_message=(
+                    "The last authentication-eligible administrator "
+                    "cannot be required to reset their password."
+                ),
+            )
+
+            # Lock outstanding password-reset and email-change credentials.
+            outstanding_tokens = session.scalars(
+                select(OneTimeToken)
+                .where(
+                    OneTimeToken.user_id == target.id,
+                    OneTimeToken.purpose.in_(("password_reset", "email_change")),
+                    OneTimeToken.consumed_at.is_(None),
+                    OneTimeToken.revoked_at.is_(None),
+                )
+                .order_by(OneTimeToken.id)
+                .with_for_update()
+            ).all()
+
+            # Lock every non-revoked session.
+            login_sessions = session.scalars(
+                select(LoginSession)
+                .where(
+                    LoginSession.user_id == target.id,
+                    LoginSession.revoked_at.is_(None),
+                )
+                .order_by(LoginSession.id)
+                .with_for_update()
+            ).all()
+
+            now = datetime.now(UTC)
+
+            for outstanding_token in outstanding_tokens:
+                outstanding_token.revoked_at = now
+
+            for login_session in login_sessions:
+                login_session.refresh_token_hash = None
+                login_session.revoked_at = now
+                login_session.revocation_reason = "password_reset_required"
+
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=target.id,
+                now=now,
+            )
+
+            target.password_reset_required = True
+
+            session.add(
+                AuditLog(
+                    actor_user_id=authenticated_actor_id,
+                    target_user_id=target.id,
+                    action="user.password_reset_required",
+                )
+            )
+
+            session.flush()
+
+    except LastAdministratorError:
+        assert authenticated_actor_id is not None
+
+        # Preserve the denial audit after the operation rolls back.
+        with session.begin():
+            session.add(
+                AuditLog(
+                    actor_user_id=authenticated_actor_id,
+                    target_user_id=user_id,
+                    action="user.password_reset_required.denied",
+                    event_metadata={
+                        "reason": "last_administrator",
+                    },
+                )
+            )
+
+        raise
 
 
 def suspend_user(
@@ -3447,101 +3700,116 @@ def suspend_user(
     user_id: UUID,
 ) -> None:
     """Suspend an account and immediately revoke its login sessions."""
-    with session.begin():
-        # Serialize administrator lifecycle changes across workers.
-        # Future demotion/deletion operations must use this same lock.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
-            {
-                "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
-                "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
-            },
-        )
-
-        actor = session.get(User, actor_id)
-
-        if (
-            actor is None
-            or actor.system_role != "administrator"
-            or actor.status != "active"
-            or actor.password_reset_required
-        ):
-            raise UserSuspensionNotAllowedError(
-                "Administrator privileges are required."
+    try:
+        with session.begin():
+            # Serialize administrator lifecycle changes across workers.
+            # Future demotion operations must use this same lock.
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
+                {
+                    "namespace": _BOOTSTRAP_LOCK_NAMESPACE,
+                    "lock_id": _ACCOUNT_LIFECYCLE_LOCK_ID,
+                },
             )
 
-        # Lock the target account before changing its state.
-        user = session.scalar(select(User).where(User.id == user_id).with_for_update())
+            actor = session.get(User, actor_id)
 
-        if user is None or user.status != "active":
-            raise UserSuspensionNotAllowedError(
-                "Account is not eligible for suspension."
+            if (
+                actor is None
+                or actor.system_role != "administrator"
+                or actor.status != "active"
+                or actor.password_reset_required
+            ):
+                raise UserSuspensionNotAllowedError(
+                    "Administrator privileges are required."
+                )
+
+            # Lock the target account before changing its state.
+            user = session.scalar(
+                select(User).where(User.id == user_id).with_for_update()
             )
 
-        if user.system_role == "administrator":
-            active_administrator_count = session.scalar(
-                select(func.count(User.id)).where(
-                    User.system_role == "administrator",
-                    User.status == "active",
+            if user is None or user.status != "active":
+                raise UserSuspensionNotAllowedError(
+                    "Account is not eligible for suspension."
+                )
+
+            _ensure_administrator_remains(
+                session,
+                target=user,
+                error_message=(
+                    "The last authentication-eligible administrator "
+                    "cannot be suspended."
+                ),
+            )
+
+            now = datetime.now(UTC)
+
+            # Lock sessions in a deterministic order.
+            login_sessions = session.scalars(
+                select(LoginSession)
+                .where(
+                    LoginSession.user_id == user.id,
+                    LoginSession.revoked_at.is_(None),
+                )
+                .order_by(LoginSession.id)
+                .with_for_update()
+            ).all()
+
+            for login_session in login_sessions:
+                login_session.refresh_token_hash = None
+                login_session.revoked_at = now
+                login_session.revocation_reason = "account_suspended"
+
+            # Revoke outstanding email-change tokens on suspension.
+            pending_email_tokens = session.scalars(
+                select(OneTimeToken)
+                .where(
+                    OneTimeToken.user_id == user.id,
+                    OneTimeToken.purpose == "email_change",
+                    OneTimeToken.consumed_at.is_(None),
+                    OneTimeToken.revoked_at.is_(None),
+                )
+                .order_by(OneTimeToken.id)
+                .with_for_update()
+            ).all()
+
+            for token in pending_email_tokens:
+                token.revoked_at = now
+
+            _revoke_session_recovery_tokens(
+                session,
+                user_id=user.id,
+                now=now,
+            )
+
+            user.status = "suspended"
+
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_id,
+                    target_user_id=user_id,
+                    action="user.suspended",
                 )
             )
 
-            if active_administrator_count is None or active_administrator_count <= 1:
-                raise LastAdministratorError(
-                    "The last active administrator cannot be suspended."
+            session.flush()
+
+    except LastAdministratorError:
+        # Preserve the denial audit after the operation rolls back.
+        with session.begin():
+            session.add(
+                AuditLog(
+                    actor_user_id=actor_id,
+                    target_user_id=user_id,
+                    action="user.suspension.denied",
+                    event_metadata={
+                        "reason": "last_administrator",
+                    },
                 )
-
-        now = datetime.now(UTC)
-
-        # Lock sessions in a deterministic order.
-        login_sessions = session.scalars(
-            select(LoginSession)
-            .where(
-                LoginSession.user_id == user.id,
-                LoginSession.revoked_at.is_(None),
             )
-            .order_by(LoginSession.id)
-            .with_for_update()
-        ).all()
 
-        for login_session in login_sessions:
-            login_session.refresh_token_hash = None
-            login_session.revoked_at = now
-            login_session.revocation_reason = "account_suspended"
-
-        # Revoke outstanding email-change tokens on suspension.
-        pending_email_tokens = session.scalars(
-            select(OneTimeToken)
-            .where(
-                OneTimeToken.user_id == user.id,
-                OneTimeToken.purpose == "email_change",
-                OneTimeToken.consumed_at.is_(None),
-                OneTimeToken.revoked_at.is_(None),
-            )
-            .order_by(OneTimeToken.id)
-            .with_for_update()
-        ).all()
-
-        for token in pending_email_tokens:
-            token.revoked_at = now
-
-        _revoke_session_recovery_tokens(
-            session,
-            user_id=user.id,
-            now=now,
-        )
-
-        user.status = "suspended"
-
-        session.add(
-            AuditLog(
-                actor_user_id=actor_id,
-                target_user_id=user_id,
-                action="user.suspended",
-            )
-        )
-
-        session.flush()
+        raise
 
 
 def restore_user(
@@ -3718,22 +3986,13 @@ def delete_user(
             if target is None:
                 raise UserNotFoundError("User account not found.")
 
-            # Only active administrators count toward the invariant.
-            if target.system_role == "administrator" and target.status == "active":
-                active_administrator_count = session.scalar(
-                    select(func.count(User.id)).where(
-                        User.system_role == "administrator",
-                        User.status == "active",
-                    )
-                )
-
-                if (
-                    active_administrator_count is None
-                    or active_administrator_count <= 1
-                ):
-                    raise LastAdministratorError(
-                        "The last active administrator cannot be deleted."
-                    )
+            _ensure_administrator_remains(
+                session,
+                target=target,
+                error_message=(
+                    "The last authentication-eligible administrator cannot be deleted."
+                ),
+            )
 
             # Remove credentials and dependent records owned by the users
             # feature. Existing session cascades remove access tokens and
