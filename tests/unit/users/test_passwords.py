@@ -172,3 +172,32 @@ with patch(
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_dummy_hash_matches_current_password_hashing_policy() -> None:
+    """A policy change must not silently make dummy verification cheaper."""
+    from argon2 import extract_parameters
+
+    from restling_server.users.passwords import (
+        _DUMMY_PASSWORD_HASH,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    assert extract_parameters(_DUMMY_PASSWORD_HASH) == extract_parameters(
+        hash_password("A secure example password #8472")
+    )
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["Restling synthetic dummy password #8472", "An incorrect dummy password"],
+)
+def test_dummy_verification_discards_result(password: str) -> None:
+    from restling_server.users.passwords import (
+        _DUMMY_PASSWORD_HASH,  # pyright: ignore[reportPrivateUsage]
+        perform_dummy_password_verification,
+    )
+
+    assert verify_password(password, _DUMMY_PASSWORD_HASH) == (
+        password == "Restling synthetic dummy password #8472"
+    )
+    assert perform_dummy_password_verification(password) is None

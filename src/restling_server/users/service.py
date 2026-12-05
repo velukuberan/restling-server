@@ -37,6 +37,7 @@ from restling_server.users.models import (
 from restling_server.users.password_reset_links import build_password_reset_url
 from restling_server.users.passwords import (
     hash_password,
+    perform_dummy_password_verification,
     validate_password,
     verify_password,
 )
@@ -2325,13 +2326,16 @@ def login_user(
             )
 
             if user is None:
+                perform_dummy_password_verification(password)
                 raise InvalidCredentialsError("Invalid email address or password.")
 
             target_user_id = user.id
 
-            if user.password_hash is None or not verify_password(
-                password, user.password_hash
-            ):
+            if user.password_hash is None:
+                perform_dummy_password_verification(password)
+                raise InvalidCredentialsError("Invalid email address or password.")
+
+            if not verify_password(password, user.password_hash):
                 raise InvalidCredentialsError("Invalid email address or password.")
 
             if user.status != "active":

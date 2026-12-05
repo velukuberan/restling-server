@@ -10,7 +10,7 @@ This document complements the existing architecture and technical requirements. 
 
 | ID | Decision | Status |
 | --- | --- | --- |
-| DEC-001 | Mitigate account enumeration through login timing differences | Accepted — Pending implementation |
+| DEC-001 | Mitigate account enumeration through login timing differences | Accepted — Implemented |
 | DEC-002 | Cohesive application modules without additional layers | Accepted — Implementation deferred |
 ---
 
@@ -18,7 +18,7 @@ This document complements the existing architecture and technical requirements. 
 
 **Date:** 2026-12-03
 
-**Status:** Accepted — Pending implementation
+**Status:** Accepted — Implemented
 
 **Category:** Security
 
@@ -53,6 +53,11 @@ Perform password verification against a fixed dummy Argon2id hash when the accou
 The verification result must be discarded. Authentication must be rejected unconditionally, even when the submitted password matches the dummy hash.
 
 Use the same Argon2id parameters as actual password verification. Do not generate a new dummy hash for each authentication request.
+
+The fixed hash in `passwords.py` is synthetic and public, not an account credential.
+Regenerate it when the hashing policy changes. Regression tests compare its
+parameters against a newly generated real hash. Malformed email input rejected
+before account lookup and non-login password verification are outside F-13.
 
 ### Rationale
 

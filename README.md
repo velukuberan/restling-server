@@ -23,6 +23,7 @@ The RS-003 user-management implementation establishes the server's identity and 
 - Authentication-eligible-administrator protection.
 - User profile management.
 - Argon2id password hashing and password-policy enforcement.
+- Dummy password verification for unknown accounts and accounts without password hashes (DEC-001).
 - Email-based authentication.
 - Opaque access and refresh credentials.
 - Refresh-token rotation and replay detection.
@@ -43,7 +44,6 @@ The RS-003 user-management implementation establishes the server's identity and 
 
 The remaining approved RS-003 remediation includes:
 
-- Login password-verification timing mitigation.
 - Database diagnostic redaction.
 
 These requirements must not be treated as completed until their

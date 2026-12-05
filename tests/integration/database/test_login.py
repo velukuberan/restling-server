@@ -975,3 +975,136 @@ def test_recovery_issuance_rolls_back_on_persistence_failure(
                 delete(LoginSession).where(LoginSession.user_id.in_(user_ids))
             )
             connection.execute(delete(User).where(User.normalized_email == email))
+
+
+@pytest.mark.parametrize("account_exists", [False, True])
+@pytest.mark.parametrize("matches_dummy", [False, True])
+def test_login_performs_dummy_verification_without_authenticating(
+    test_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    account_exists: bool,
+    matches_dummy: bool,
+) -> None:
+    """Even a matching dummy password cannot issue credentials or change audits."""
+    from argon2 import PasswordHasher
+
+    from restling_server.users.models import AuditLog
+    from restling_server.users.passwords import (
+        _DUMMY_PASSWORD_HASH,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    email = "dummy-login@example.com"
+    password = (
+        "Restling synthetic dummy password #8472"
+        if matches_dummy
+        else "An incorrect dummy password"
+    )
+    with Session(test_engine) as session:
+        with session.begin():
+            target_id = None
+            if account_exists:
+                user = User(
+                    email=email,
+                    normalized_email=email,
+                    display_name="Pending Dummy Login User",
+                    status="pending",
+                    system_role="user",
+                    password_hash=None,
+                )
+                session.add(user)
+                session.flush()
+                target_id = user.id
+
+        calls: list[str | bytes] = []
+        original_verify = PasswordHasher.verify
+
+        def record_verify(
+            hasher: PasswordHasher, encoded: str | bytes, candidate: str | bytes
+        ) -> bool:
+            calls.append(encoded)
+            return original_verify(hasher, encoded, candidate)
+
+        monkeypatch.setattr(PasswordHasher, "verify", record_verify)
+
+        with pytest.raises(
+            InvalidCredentialsError, match="Invalid email address or password."
+        ):
+            login_user(
+                session,
+                email=email,
+                password=password,
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
+            )
+
+        assert calls == [_DUMMY_PASSWORD_HASH]
+        assert not session.in_transaction()
+
+    with Session(test_engine) as session:
+        assert session.scalars(select(LoginSession)).all() == []
+        assert session.scalars(select(AccessToken)).all() == []
+        assert session.scalars(select(SessionRecoveryToken)).all() == []
+        audits = session.scalars(select(AuditLog)).all()
+        assert len(audits) == 1
+        assert audits[0].action == "user.login.failed"
+        assert audits[0].actor_user_id is None
+        assert audits[0].target_user_id == target_id
+        assert audits[0].event_metadata == {"reason": "invalid_credentials"}
+
+
+@pytest.mark.parametrize("correct_password", [False, True])
+def test_login_with_stored_hash_verifies_only_real_password(
+    test_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    correct_password: bool,
+) -> None:
+    """Accounts with a stored hash perform exactly one actual verification."""
+    from argon2 import PasswordHasher
+
+    email = "real-login@example.com"
+    password = "A secure real login password #8472"
+    stored_hash = hash_password(password)
+    with Session(test_engine) as session:
+        with session.begin():
+            session.add(
+                User(
+                    email=email,
+                    normalized_email=email,
+                    display_name="Real Login User",
+                    status="active",
+                    system_role="user",
+                    password_hash=stored_hash,
+                )
+            )
+
+        calls: list[str | bytes] = []
+        original_verify = PasswordHasher.verify
+
+        def record_verify(
+            hasher: PasswordHasher, encoded: str | bytes, candidate: str | bytes
+        ) -> bool:
+            calls.append(encoded)
+            return original_verify(hasher, encoded, candidate)
+
+        monkeypatch.setattr(PasswordHasher, "verify", record_verify)
+
+        def attempt_login() -> LoginResult | SessionRecoveryResult:
+            return login_user(
+                session,
+                email=email,
+                password=password if correct_password else "Wrong login password",
+                access_token_expiry_minutes=15,
+                refresh_session_expiry_days=7,
+                max_active_sessions=2,
+                session_recovery_expiry_minutes=5,
+            )
+
+        if correct_password:
+            assert isinstance(attempt_login(), LoginResult)
+        else:
+            with pytest.raises(InvalidCredentialsError):
+                attempt_login()
+
+        assert calls == [stored_hash]

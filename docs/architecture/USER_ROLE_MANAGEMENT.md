@@ -616,11 +616,18 @@ and session-recovery credential issuance.
 
 #### Login timing mitigation
 
-**Status:** Approved remediation — F-13.
+**Status:** Implemented — F-13.
 
 Login attempts against nonexistent accounts or accounts without a stored password hash must perform appropriate dummy password-verification work before returning invalid-credential responses.
 
 Dummy verification must never authenticate an account or authorize credential issuance.
+
+The login operation verifies a fixed synthetic Argon2id hash using the existing
+password verifier and discards the result. It preserves the generic failure
+response, F-09 audit attribution and transaction boundaries. No dummy verification
+is added for malformed email input rejected before lookup or for non-login
+password verification. The fixed hash must be kept compatible with the hashing
+policy; regression tests check its parameters.
 
 The rationale, alternatives, and limitations are recorded in DEC-001 of `ARCHITECTURE_DECISION_RECORD.md`.
 
@@ -1332,7 +1339,7 @@ approved RS-003 remediation scope:
 | F-09 | Missing account-creation, activation, and login audit events | Implemented |
 | F-11 | Sensitive configuration-validation error redaction | Implemented |
 | F-12 | Independent database-readiness endpoint | Implemented |
-| F-13 | Login password-verification timing mitigation | Pending |
+| F-13 | Login password-verification timing mitigation | Implemented |
 | F-14 | Database statement-parameter redaction | Pending |
 
 Pending remediation items remain subject to implementation,
@@ -1461,8 +1468,8 @@ application operation, not HTTP payload validation, refresh, session
 recovery or privileged CLI password verification. No raw credentials,
 credential digests, email addresses or private profile data are
 included in these events. Gateway abuse controls and independent
-audit retention remain necessary; DW-001 and F-13 remain separate
-work items.
+audit retention remain necessary; application-level login abuse protection
+remains deferred under DW-001.
 
 Denied last-administrator suspension audit coverage is
 implemented under F-02.
