@@ -107,11 +107,47 @@ The experiment establishes that successful same-script read-after-write assertio
 
 The inconsistency was reproduced independently of authentication, refresh-token rotation, database operations, pre-request scripts and application restarts.
 
-The precise internal cause of the Postman behaviour remains under investigation. This observation is not a confirmed Restling Server defect.
+The precise internal cause of the Postman behaviour remains unconfirmed; further investigation is deferred. This observation is not a confirmed Restling Server defect.
 
 A second execution resolved the inconsistency in this experiment but has not been established as a reliable workaround.
 
 **Safety consideration:** Never repeat a refresh-token rotation request using a potentially consumed credential merely to force environment-variable persistence. This can trigger replay detection and revoke the associated session.
+
+#### Additional investigation and operational precautions
+
+Further controlled experiments were performed using the unauthenticated health endpoint and non-sensitive synthetic environment values.
+
+| Experiment | Environment editor | Observed outcome |
+| --- | --- | --- |
+| Double assignment within one post-response script | Open | Updated value not persisted |
+| Unset and recreate variable | Open | Updated value not persisted |
+| Delayed script completion (1 second) | Open | Updated value not persisted |
+| Pre-request variable assignment | Open | Updated value not persisted |
+| Pre-request assignment after closing the editor | Closed | `value-003` persisted |
+| Post-response assignment | Closed | `value-004` persisted |
+| Subsequent post-response assignment | Closed | `value-005` persisted |
+| Post-response assignment after reopening the editor | Open | `value-006` persisted |
+| Subsequent post-response assignment | Open | `value-007` persisted |
+
+The unsuccessful experiments reported successful assertions within their respective request executions despite the environment editor retaining the previous value.
+
+Closing the environment editor was followed by successful updates. However, subsequent updates also succeeded with the editor open. Therefore, an open environment editor is not an established necessary or sufficient condition for reproducing the inconsistency.
+
+Inconsistent environment editor tab navigation was also observed when opening requests from the collection.
+
+The relationship between editor state, runtime variable state and persistent storage has not been conclusively established. The precise internal cause remains unconfirmed.
+
+For the remaining Postman integration testing:
+
+- Keep the environment editor closed during request execution.
+- Keep the intended environment selected and active.
+- Independently verify important variable updates across request executions.
+- Never repeat a potentially successful refresh-token rotation solely to force variable persistence.
+- Do not treat successful same-script assertions as sufficient evidence of persistence.
+
+Closing the environment editor is an operational precaution, not a verified permanent solution.
+
+Further investigation into Postman's internal implementation is deferred. These observations do not establish a Restling Server defect.
 
 #### Engineering requirements
 
@@ -139,6 +175,11 @@ Variable scope resolution, runtime visibility and durable persistence must be in
 - [ ] Successful refresh-token rotation does not require repeated execution to make replacement credentials available.
 - [ ] Concurrent variable modifications follow explicitly defined consistency and conflict-resolution rules.
 - [ ] Sensitive variable values are not exposed through diagnostic output or test evidence.
+- [ ] Opening or closing the environment editor does not affect script-driven variable persistence.
+- [ ] Request execution and variable persistence remain consistent regardless of editor tab navigation.
+- [ ] Stale environment editor state cannot silently overwrite newer committed runtime values.
+- [ ] Environment editor state remains consistent with successfully committed variable updates.
+- [ ] Conflicting editor and runtime modifications are handled according to documented conflict-resolution rules.
 
 #### Test evidence
 
@@ -156,7 +197,7 @@ Variable scope resolution, runtime visibility and durable persistence must be in
 | Server | Restling Server |
 | Server revision | `3af529e` (last recorded local revision; not independently reverified during reproduction) |
 | Reproduction endpoint | GET /health |
-| Root cause | Under investigation |
+| Root cause | Unconfirmed; further investigation deferred |
 | Restling Desktop verification | Pending |
 
 ##### Controlled experiment results
