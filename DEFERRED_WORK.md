@@ -374,3 +374,70 @@ invalidation, and safe error responses. Ensure at most one usable activation
 credential remains and no unintended credential disclosure occurs. Preserve
 existing account and transaction invariants and document the resulting API
 and client behaviour.
+
+## DW-005 — Structured field-level validation errors
+
+**Status:** Deferred
+
+**Origin:** RS-003 Postman API acceptance testing
+
+### Background
+
+The current REST API returns a consistent error envelope containing a stable error code and a human-readable message.
+
+Input-validation failures currently return a generic `VALIDATION_ERROR` response without identifying individual invalid fields or reporting multiple validation failures.
+
+The existing implementation correctly rejects invalid input. This deferred item represents an improvement to the client integration and developer experience, not a defect in the current validation behaviour.
+
+### Reason for deferral
+
+Structured field-level validation errors require a consistent application-wide API contract.
+
+Introducing endpoint-specific validation response structures during RS-003 would increase inconsistency and unnecessary implementation complexity.
+
+The existing validation behaviour is sufficient for completing the current acceptance milestone.
+
+### Current safeguards
+
+- Server-side validation remains mandatory and authoritative.
+- Invalid input must continue to be rejected.
+- Existing HTTP status codes and error envelopes remain unchanged.
+- Clients should communicate known field requirements and provide immediate client-side validation feedback.
+- Client-side validation must not replace server-side validation.
+
+### Future implementation requirements
+
+- Extend the existing error envelope to support structured validation details.
+- Return multiple detected field-level validation errors in a single response where applicable.
+- Provide field identifiers, stable validation error codes, and human-readable messages.
+- Support required-field, format, minimum-length, maximum-length, unsupported-value, and forbidden-field validation failures.
+- Establish consistent field-identification semantics, including nested request structures where applicable.
+- Allow Restling Desktop and third-party clients to associate validation errors with individual input fields.
+- Preserve generic authentication and security-sensitive error responses where additional details could disclose protected information.
+- Prevent disclosure of submitted passwords, tokens, credentials, internal exceptions, and other sensitive information.
+
+### Architectural constraints
+
+- Preserve the existing REST API error envelope.
+- Maintain compatibility with existing clients.
+- Establish an application-wide validation contract rather than independent feature-specific formats.
+- Preserve existing modular architecture and responsibility boundaries.
+- Do not introduce unnecessary abstraction layers or duplicate validation rules within the server.
+- Do not expose raw framework-generated validation errors without appropriate sanitization.
+
+### Implementation prerequisites
+
+- Complete RS-003 Postman API validation.
+- Review validation requirements during initial frontend integration.
+- Define and approve the structured validation-error contract before implementation.
+- Evaluate the existing request-validation and error-handling mechanisms.
+
+### Completion criteria
+
+- Multiple invalid fields can be reported in a single response.
+- Field identifiers and validation error codes are consistent across applicable endpoints.
+- Existing HTTP status codes and error-envelope compatibility are preserved.
+- Clients can associate returned errors with individual form fields.
+- Security-sensitive error responses remain appropriately generic.
+- No sensitive submitted values or internal implementation details are disclosed.
+- Relevant API documentation, automated tests, Postman tests, and frontend integration tests are updated.
