@@ -83,7 +83,9 @@ During RS-003 integration and acceptance testing on December 8, 2026, an environ
 
 A successful refresh-token rotation returned new authentication credentials. All 15 post-response assertions passed, including assertions verifying that the newly issued credentials were stored in the environment.
 
-However, subsequent requests failed authentication because the environment still contained previous credentials.
+However, a subsequent profile request returned HTTP 401 (1/9 assertions passed). Independent environment inspection showed that the current access and refresh tokens still matched the previous credentials rather than the newly issued credentials.
+
+This is consistent with stale credential use, although the actual transmitted Authorization header was not independently verified.
 
 A controlled experiment using the unauthenticated health endpoint reproduced a similar inconsistency independently of authentication and database operations.
 
@@ -95,11 +97,21 @@ A controlled experiment using the unauthenticated health endpoint reproduced a s
 4. Read the variable within the same script execution and verify that it equals `value-002`.
 5. Inspect the environment and observe that its displayed value remains `value-001`.
 6. Execute a separate read-only request that checks both the environment value and resolved variable value.
-7. Observe that both assertions expecting `value-002` fail.
+7. Observe that both assertions fail. Both `pm.environment.get()` and `pm.variables.get()` return `value-001`.
+8. Execute the original update request a second time without modifying its scripts.
+9. Observe that both assertions pass again and the environment now contains `value-002`.
+10. Execute the independent verification request again.
+11. Observe that both assertions pass and both variable lookups return `value-002`.
 
-The original update request passed its assertions, but the updated value was not available to the subsequent verification request.
+The experiment establishes that successful same-script read-after-write assertions do not guarantee cross-request variable consistency.
 
-The precise cause of the Postman behaviour remains under investigation. This observation is not a confirmed Restling Server defect.
+The inconsistency was reproduced independently of authentication, refresh-token rotation, database operations, pre-request scripts and application restarts.
+
+The precise internal cause of the Postman behaviour remains under investigation. This observation is not a confirmed Restling Server defect.
+
+A second execution resolved the inconsistency in this experiment but has not been established as a reliable workaround.
+
+**Safety consideration:** Never repeat a refresh-token rotation request using a potentially consumed credential merely to force environment-variable persistence. This can trigger replay detection and revoke the associated session.
 
 #### Engineering requirements
 
@@ -133,17 +145,43 @@ Variable scope resolution, runtime visibility and durable persistence must be in
 | Field | Value |
 | --- | --- |
 | Observation date | 2026-12-08 |
-| Client | Postman Desktop |
-| Client version | Not yet recorded |
-| Environment | Ubuntu, Local Development |
+| Client | Postman Desktop for Linux |
+| Client version | 11.72.3 |
+| UI version | 11.72.3-ui-251118-0501 |
+| Desktop platform version | 11.71.7 |
+| Architecture | x64 |
+| Installation method | Snap |
+| Update status | Application reported up to date |
+| Environment | Ubuntu 24.04, Local Development |
 | Server | Restling Server |
+| Server revision | `3af529e` (last recorded local revision; not independently reverified during reproduction) |
 | Reproduction endpoint | GET /health |
-| Variable creation | Passed |
-| Same-script variable update | Passed |
-| Independent environment inspection | Mismatch observed |
-| Cross-request verification | Failed, 0/2 assertions passed |
 | Root cause | Under investigation |
 | Restling Desktop verification | Pending |
+
+##### Controlled experiment results
+
+| Experiment | Assertions | Observed environment value | Outcome |
+| --- | --- | --- | --- |
+| Create environment variable | 2/2 | `value-001` | Passed |
+| First update execution | 2/2 | `value-001` | Updated value not persisted |
+| First independent verification | 0/2 | `value-001` | Failed |
+| Second update execution | 2/2 | `value-002` | Updated value persisted |
+| Second independent verification | 2/2 | `value-002` | Passed |
+
+Both update executions reported successful assertions. Only the second execution resulted in the expected value becoming available to subsequent requests.
+
+##### Independent verification failure messages
+
+```text
+Updated environment value is persisted:
+AssertionError: expected 'value-001' to deeply equal 'value-002'
+
+Resolved variable value is correct:
+AssertionError: expected 'value-001' to deeply equal 'value-002'
+```
+
+Both assertions subsequently passed after the second update execution.
 
 #### Notes
 
