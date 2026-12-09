@@ -30,6 +30,7 @@ def prepare_activation_invitation(
     settings: Settings,
     actor_id: UUID,
     user_id: UUID,
+    is_reissue: bool = False,
 ) -> tuple[str, datetime]:
     """Issue an activation credential and prepare its trusted URL."""
     if settings.public_url is None:
@@ -40,6 +41,7 @@ def prepare_activation_invitation(
         actor_id=actor_id,
         user_id=user_id,
         expiry_hours=settings.invitation_expiry_hours,
+        is_reissue=is_reissue,
     )
 
     activation_url = build_activation_url(
@@ -56,6 +58,7 @@ def deliver_activation_invitation(
     settings: Settings,
     actor_id: UUID,
     user_id: UUID,
+    is_reissue: bool = False,
 ) -> datetime:
     """Issue an invitation and deliver it through SMTP."""
     # Reject unavailable SMTP before issuing or replacing a token.
@@ -68,6 +71,7 @@ def deliver_activation_invitation(
         settings=settings,
         actor_id=actor_id,
         user_id=user_id,
+        is_reissue=is_reissue,
     )
 
     # Obtain the recipient in a separate, short transaction.

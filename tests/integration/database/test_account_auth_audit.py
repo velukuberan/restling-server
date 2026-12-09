@@ -207,6 +207,119 @@ def test_creation_rolls_back_on_audit_failure(db_session: Session) -> None:
     provision(db_session, administrator_id)
 
 
+def test_invitation_reissue_rolls_back_on_audit_failure(
+    db_session: Session,
+) -> None:
+    """Audit persistence failure must roll back invitation replacement."""
+    administrator_id = bootstrap(db_session)
+    user_id = provision(db_session, administrator_id)
+
+    original_token, original_expiry = issue_activation_token(
+        db_session,
+        actor_id=administrator_id,
+        user_id=user_id,
+        expiry_hours=24,
+    )
+
+    with (
+        reject_audit("user.invitation.reissued"),
+        pytest.raises(
+            RuntimeError,
+            match="Simulated audit persistence failure",
+        ),
+    ):
+        issue_activation_token(
+            db_session,
+            actor_id=administrator_id,
+            user_id=user_id,
+            expiry_hours=24,
+            is_reissue=True,
+        )
+
+    assert not db_session.in_transaction()
+
+    # Verify that the original invitation remains unchanged.
+    with db_session.begin():
+        tokens = db_session.scalars(
+            select(OneTimeToken).where(
+                OneTimeToken.user_id == user_id,
+                OneTimeToken.purpose == "account_activation",
+            )
+        ).all()
+
+        assert len(tokens) == 1
+
+        stored_token = tokens[0]
+
+        assert stored_token.token_hash == hash_token(original_token)
+        assert stored_token.expires_at == original_expiry
+        assert stored_token.revoked_at is None
+        assert stored_token.consumed_at is None
+
+        audits = db_session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert audits == []
+
+    # Verify that the operation can succeed after the failure is removed.
+    replacement_token, _ = issue_activation_token(
+        db_session,
+        actor_id=administrator_id,
+        user_id=user_id,
+        expiry_hours=24,
+        is_reissue=True,
+    )
+
+    assert replacement_token != original_token
+    assert not db_session.in_transaction()
+
+    with db_session.begin():
+        tokens = db_session.scalars(
+            select(OneTimeToken).where(
+                OneTimeToken.user_id == user_id,
+                OneTimeToken.purpose == "account_activation",
+            )
+        ).all()
+
+        assert len(tokens) == 2
+
+        original = next(
+            token for token in tokens if token.token_hash == hash_token(original_token)
+        )
+
+        replacement = next(
+            token
+            for token in tokens
+            if token.token_hash == hash_token(replacement_token)
+        )
+
+        assert original.revoked_at is not None
+        assert original.consumed_at is None
+        assert replacement.revoked_at is None
+        assert replacement.consumed_at is None
+
+        audits = db_session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert len(audits) == 1
+
+        assert_audit(
+            audits[0],
+            action="user.invitation.reissued",
+            actor=administrator_id,
+            target=user_id,
+            metadata={"revoked_count": 1},
+        )
+
+
 def test_activation_rolls_back_on_audit_failure(db_session: Session) -> None:
     administrator_id = bootstrap(db_session)
     user_id = provision(db_session, administrator_id)

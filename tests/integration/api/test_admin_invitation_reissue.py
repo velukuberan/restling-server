@@ -87,6 +87,22 @@ def auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def assert_no_reissue_audit(
+    session: Session,
+    *,
+    user_id: UUID,
+) -> None:
+    """Verify that no successful invitation reissue was recorded."""
+    audits = session.scalars(
+        select(AuditLog).where(
+            AuditLog.target_user_id == user_id,
+            AuditLog.action == "user.invitation.reissued",
+        )
+    ).all()
+
+    assert audits == []
+
+
 def create_pending_user(
     api_client: TestClient,
     administrator_token: str,
@@ -119,13 +135,33 @@ def test_administrator_reissues_manual_invitation(
     test_engine: Engine,
     accounts: dict[str, str],
 ) -> None:
-    """Reissuing creates a new token and invalidates the previous one."""
+    """Reissuing replaces the activation token and records an audit event."""
     administrator_token = accounts["administrator"]
 
     user_id, first_token = create_pending_user(
         api_client,
         administrator_token,
     )
+
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers=auth(administrator_token),
+    )
+
+    assert profile_response.status_code == 200
+
+    administrator_id = UUID(profile_response.json()["data"]["id"])
+
+    # Initial invitation issuance must not record a reissue event.
+    with Session(test_engine) as session:
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert audits == []
 
     response = api_client.post(
         f"/api/v1/users/{user_id}/invitations",
@@ -170,9 +206,132 @@ def test_administrator_reissues_manual_invitation(
         assert new_token.revoked_at is None
         assert new_token.consumed_at is None
 
+        # Invitation reissuance must produce exactly one audit event.
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert len(audits) == 1
+
+        audit = audits[0]
+
+        assert audit.actor_user_id == administrator_id
+        assert audit.target_user_id == user_id
+        assert audit.event_metadata == {"revoked_count": 1}
+        assert audit.created_at is not None
+
+
+def test_reissue_after_explicit_revocation_records_audit(
+    api_client: TestClient,
+    test_engine: Engine,
+    accounts: dict[str, str],
+) -> None:
+    """Reissuing an explicitly revoked invitation must be audited."""
+    administrator_token = accounts["administrator"]
+
+    user_id, first_token = create_pending_user(
+        api_client,
+        administrator_token,
+    )
+
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers=auth(administrator_token),
+    )
+
+    assert profile_response.status_code == 200
+
+    administrator_id = UUID(profile_response.json()["data"]["id"])
+
+    revoke_response = api_client.delete(
+        f"/api/v1/users/{user_id}/invitations",
+        headers=auth(administrator_token),
+    )
+
+    assert revoke_response.status_code == 204
+
+    with Session(test_engine) as session:
+        original = session.scalar(
+            select(OneTimeToken).where(
+                OneTimeToken.user_id == user_id,
+                OneTimeToken.token_hash == hash_token(first_token),
+            )
+        )
+
+        assert original is not None
+        assert original.revoked_at is not None
+
+        original_revoked_at = original.revoked_at
+
+    response = api_client.post(
+        f"/api/v1/users/{user_id}/invitations",
+        headers=auth(administrator_token),
+        json={"invitation_delivery": "manual"},
+    )
+
+    assert response.status_code == 200
+
+    activation_url = response.json()["invitation"]["activation_url"]
+
+    assert isinstance(activation_url, str)
+
+    second_token = parse_qs(urlsplit(activation_url).query)["token"][0]
+
+    assert second_token != first_token
+
+    with Session(test_engine) as session:
+        tokens = session.scalars(
+            select(OneTimeToken).where(
+                OneTimeToken.user_id == user_id,
+                OneTimeToken.purpose == "account_activation",
+            )
+        ).all()
+
+        assert len(tokens) == 2
+
+        original = next(
+            token for token in tokens if token.token_hash == hash_token(first_token)
+        )
+
+        replacement = next(
+            token for token in tokens if token.token_hash == hash_token(second_token)
+        )
+
+        assert original.revoked_at == original_revoked_at
+        assert original.consumed_at is None
+        assert replacement.revoked_at is None
+        assert replacement.consumed_at is None
+
+        revocation_audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitations.revoked",
+            )
+        ).all()
+
+        assert len(revocation_audits) == 1
+        assert revocation_audits[0].actor_user_id == administrator_id
+        assert revocation_audits[0].event_metadata == {"revoked_count": 1}
+
+        reissue_audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert len(reissue_audits) == 1
+        assert reissue_audits[0].actor_user_id == administrator_id
+        assert reissue_audits[0].event_metadata == {"revoked_count": 0}
+        assert reissue_audits[0].created_at is not None
+
 
 def test_regular_user_cannot_reissue_invitation(
     api_client: TestClient,
+    test_engine: Engine,
     accounts: dict[str, str],
 ) -> None:
     """An ordinary user cannot reissue another user's invitation."""
@@ -190,9 +349,16 @@ def test_regular_user_cannot_reissue_invitation(
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "FORBIDDEN"
 
+    with Session(test_engine) as session:
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
+
 
 def test_reissue_requires_authentication(
     api_client: TestClient,
+    test_engine: Engine,
     accounts: dict[str, str],
 ) -> None:
     """Missing or invalid access credentials receive 401."""
@@ -211,9 +377,16 @@ def test_reissue_requires_authentication(
         assert response.status_code == 401
         assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
+    with Session(test_engine) as session:
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
+
 
 def test_reissue_rejects_unknown_user(
     api_client: TestClient,
+    test_engine: Engine,
     accounts: dict[str, str],
 ) -> None:
     """An administrator cannot reissue for a nonexistent account."""
@@ -227,6 +400,12 @@ def test_reissue_rejects_unknown_user(
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "USER_NOT_FOUND"
+
+    with Session(test_engine) as session:
+        assert_no_reissue_audit(
+            session,
+            user_id=unknown_user_id,
+        )
 
 
 def test_reissue_rejects_active_account(
@@ -259,6 +438,12 @@ def test_reissue_rejects_active_account(
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "INVITATION_NOT_ALLOWED"
+
+    with Session(test_engine) as session:
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
 
 
 def test_reissue_sends_smtp_invitation(
@@ -350,6 +535,27 @@ def test_reissue_sends_smtp_invitation(
         assert replacement.revoked_at is None
         assert replacement.consumed_at is None
 
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert len(audits) == 1
+
+        audit = audits[0]
+
+        assert audit.actor_user_id is not None
+        assert audit.target_user_id == user_id
+        assert audit.event_metadata == {"revoked_count": 1}
+        assert audit.created_at is not None
+
+        administrator = session.get(User, audit.actor_user_id)
+
+        assert administrator is not None
+        assert administrator.system_role == "administrator"
+
 
 def test_smtp_failure_preserves_pending_account(
     api_client: TestClient,
@@ -415,6 +621,22 @@ def test_smtp_failure_preserves_pending_account(
         assert len(tokens) == 2
         assert sum(token.revoked_at is None for token in tokens) == 1
 
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert len(audits) == 1
+
+        audit = audits[0]
+
+        assert audit.actor_user_id is not None
+        assert audit.target_user_id == user_id
+        assert audit.event_metadata == {"revoked_count": 1}
+        assert audit.created_at is not None
+
 
 def test_email_reissue_without_smtp_preserves_existing_token(
     api_client: TestClient,
@@ -450,6 +672,15 @@ def test_email_reissue_without_smtp_preserves_existing_token(
         assert tokens[0].token_hash == hash_token(first_token)
         assert tokens[0].revoked_at is None
         assert tokens[0].consumed_at is None
+
+        audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.invitation.reissued",
+            )
+        ).all()
+
+        assert audits == []
 
 
 def test_missing_public_url_preserves_existing_token(
@@ -490,6 +721,11 @@ def test_missing_public_url_preserves_existing_token(
         assert tokens[0].revoked_at is None
         assert tokens[0].consumed_at is None
 
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
+
 
 @pytest.mark.parametrize(
     "invalid_delivery",
@@ -528,6 +764,11 @@ def test_reissue_rejects_invalid_delivery(
         assert len(tokens) == 1
         assert tokens[0].token_hash == hash_token(first_token)
         assert tokens[0].revoked_at is None
+
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
 
 
 @pytest.mark.parametrize(
@@ -587,6 +828,11 @@ def test_ineligible_administrator_cannot_reissue_invitation(
         assert len(tokens) == 1
         assert tokens[0].token_hash == hash_token(first_token)
         assert tokens[0].revoked_at is None
+
+        assert_no_reissue_audit(
+            session,
+            user_id=user_id,
+        )
 
 
 def test_administrator_corrects_pending_account_email(

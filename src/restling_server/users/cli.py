@@ -234,6 +234,7 @@ def main() -> None:
                         settings=settings,
                         actor_id=administrator_id,
                         user_id=user_id,
+                        is_reissue=True,
                     )
 
                     print("WARNING: This link is a sensitive one-time credential.")
@@ -245,6 +246,7 @@ def main() -> None:
                         settings=settings,
                         actor_id=administrator_id,
                         user_id=user_id,
+                        is_reissue=True,
                     )
 
                     print("Activation invitation submitted through SMTP.")
