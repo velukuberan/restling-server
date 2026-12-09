@@ -1604,6 +1604,7 @@ def reissue_user_invitation(
                 settings=settings,
                 actor_id=actor_id,
                 user_id=user_id,
+                is_reissue=True,
             )
 
             invitation = UserInvitationDetail(
@@ -1617,6 +1618,7 @@ def reissue_user_invitation(
                 settings=settings,
                 actor_id=actor_id,
                 user_id=user_id,
+                is_reissue=True,
             )
 
             invitation = UserInvitationDetail(

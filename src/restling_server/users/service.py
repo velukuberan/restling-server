@@ -429,6 +429,7 @@ def issue_activation_token(
     actor_id: UUID,
     user_id: UUID,
     expiry_hours: int,
+    is_reissue: bool = False,
 ) -> tuple[str, datetime]:
     """Issue or replace an activation token for a pending user."""
     if expiry_hours < 1:
@@ -479,6 +480,19 @@ def issue_activation_token(
         )
 
         session.add(token)
+
+        if is_reissue:
+            session.add(
+                AuditLog(
+                    actor_user_id=actor.id,
+                    target_user_id=user.id,
+                    action="user.invitation.reissued",
+                    event_metadata={
+                        "revoked_count": len(existing_tokens),
+                    },
+                )
+            )
+
         session.flush()
 
     return raw_token, expires_at

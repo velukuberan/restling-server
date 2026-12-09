@@ -5,6 +5,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -806,6 +807,13 @@ def test_admin_cli_sends_authenticated_smtp_invitation(
                 assert stored_token.revoked_at is None
                 assert stored_token.consumed_at is None
 
+                assert_invitation_reissue_audit(
+                    verification_session,
+                    user_id=user_id,
+                    admin_email=admin_email,
+                    revoked_count=0,
+                )
+
             deliveries.append(activation_url)
 
         monkeypatch.setattr(
@@ -971,6 +979,79 @@ def test_admin_cli_generates_manual_invitation(
             assert stored_token.revoked_at is None
             assert stored_token.consumed_at is None
 
+            assert_invitation_reissue_audit(
+                session,
+                user_id=user_id,
+                admin_email=admin_email,
+                revoked_count=0,
+            )
+
+        # Reissue the invitation through the CLI.
+        cli.main()
+
+        captured = capsys.readouterr()
+
+        assert "Activation link:" in captured.out
+        assert "Invitation expires at:" in captured.out
+        assert "submitted through SMTP" not in captured.out
+
+        replacement_url = captured.out.split("Activation link: ", 1)[1]
+        replacement_url = replacement_url.splitlines()[0]
+
+        replacement_token = parse_qs(urlsplit(replacement_url).query)["token"][0]
+
+        assert replacement_token != raw_token
+
+        with Session(test_engine) as session:
+            tokens = session.scalars(
+                select(OneTimeToken).where(
+                    OneTimeToken.user_id == user_id,
+                    OneTimeToken.purpose == "account_activation",
+                )
+            ).all()
+
+            assert len(tokens) == 2
+
+            original = next(
+                token for token in tokens if token.token_hash == hash_token(raw_token)
+            )
+
+            replacement = next(
+                token
+                for token in tokens
+                if token.token_hash == hash_token(replacement_token)
+            )
+
+            assert original.revoked_at is not None
+            assert original.consumed_at is None
+            assert replacement.revoked_at is None
+            assert replacement.consumed_at is None
+
+            administrator = session.scalar(
+                select(User).where(
+                    User.normalized_email == admin_email,
+                )
+            )
+
+            assert administrator is not None
+
+            audits = session.scalars(
+                select(AuditLog)
+                .where(
+                    AuditLog.target_user_id == user_id,
+                    AuditLog.action == "user.invitation.reissued",
+                )
+                .order_by(AuditLog.created_at, AuditLog.id)
+            ).all()
+
+            assert len(audits) == 2
+
+            assert audits[0].actor_user_id == administrator.id
+            assert audits[0].event_metadata == {"revoked_count": 0}
+
+            assert audits[1].actor_user_id == administrator.id
+            assert audits[1].event_metadata == {"revoked_count": 1}
+
     finally:
         with test_engine.begin() as connection:
             user_ids = select(User.id).where(
@@ -1073,6 +1154,15 @@ def test_admin_cli_rejects_invalid_password_without_issuing_token(
             ).all()
 
             assert tokens == []
+
+            audits = session.scalars(
+                select(AuditLog).where(
+                    AuditLog.target_user_id == user_id,
+                    AuditLog.action == "user.invitation.reissued",
+                )
+            ).all()
+
+            assert audits == []
 
             user = session.get(User, user_id)
             assert user is not None
@@ -1211,6 +1301,13 @@ def test_admin_cli_handles_smtp_delivery_failure(
             assert stored_token is not None
             assert stored_token.revoked_at is None
             assert stored_token.consumed_at is None
+
+            assert_invitation_reissue_audit(
+                session,
+                user_id=user_id,
+                admin_email=admin_email,
+                revoked_count=0,
+            )
 
             user = session.get(User, user_id)
 
@@ -1746,3 +1843,36 @@ def test_cleanup_auth_cli_deletes_obsolete_password_reset_attempts(
         remaining_ids = set(session.scalars(select(PasswordResetAttempt.id)).all())
 
         assert remaining_ids == {retained_id, recent_id}
+
+
+def assert_invitation_reissue_audit(
+    session: Session,
+    *,
+    user_id: UUID,
+    admin_email: str,
+    revoked_count: int,
+) -> None:
+    """Verify the audit record for an administrator invitation."""
+    administrator = session.scalar(
+        select(User).where(
+            User.normalized_email == admin_email,
+        )
+    )
+
+    assert administrator is not None
+
+    audits = session.scalars(
+        select(AuditLog).where(
+            AuditLog.target_user_id == user_id,
+            AuditLog.action == "user.invitation.reissued",
+        )
+    ).all()
+
+    assert len(audits) == 1
+
+    audit = audits[0]
+
+    assert audit.actor_user_id == administrator.id
+    assert audit.target_user_id == user_id
+    assert audit.event_metadata == {"revoked_count": revoked_count}
+    assert audit.created_at is not None
