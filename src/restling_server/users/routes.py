@@ -97,6 +97,7 @@ from restling_server.users.service import (
     InvalidActivationTokenError,
     InvalidCredentialsError,
     InvalidCurrentPasswordError,
+    InvalidEmailAddressError,
     InvalidEmailChangeTokenError,
     InvalidPasswordResetTokenError,
     InvalidSessionRecoveryTokenError,
@@ -560,6 +561,28 @@ def request_email_change(
         )
     except InvalidCredentialsError:
         return unauthorized_logout_response()
+    except InvalidCurrentPasswordError:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "code": "INVALID_CURRENT_PASSWORD",
+                    "message": "The current password is incorrect.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except InvalidEmailAddressError:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "INVALID_EMAIL",
+                    "message": "Invalid email address.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
     except EmailAlreadyExistsError:
         return JSONResponse(
             status_code=409,
@@ -1259,6 +1282,17 @@ def change_user_email_as_administrator_route(
         )
     except InvalidCredentialsError:
         return unauthorized_logout_response()
+    except InvalidCurrentPasswordError:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "code": "INVALID_CURRENT_PASSWORD",
+                    "message": "The current password is incorrect.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
     except AdministratorEmailChangeNotAllowedError:
         return JSONResponse(
             status_code=403,

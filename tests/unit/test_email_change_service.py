@@ -2,7 +2,10 @@
 
 import pytest
 
-from restling_server.users.service import _normalize_email_change_target  # pyright: ignore[reportPrivateUsage]
+from restling_server.users.service import (
+    InvalidEmailAddressError,
+    _normalize_email_change_target,  # pyright: ignore[reportPrivateUsage]
+)
 
 
 def test_email_change_normalizes_email() -> None:
@@ -31,5 +34,13 @@ def test_email_change_normalization_detects_same_identity() -> None:
 def test_email_change_rejects_invalid_email(
     email: str,
 ) -> None:
-    with pytest.raises(ValueError, match="Invalid email address"):
+    with pytest.raises(
+        InvalidEmailAddressError,
+        match="Invalid email address",
+    ):
         _normalize_email_change_target(email)
+
+
+def test_invalid_email_address_error_is_value_error() -> None:
+    """Preserve compatibility with existing validation error handlers."""
+    assert issubclass(InvalidEmailAddressError, ValueError)

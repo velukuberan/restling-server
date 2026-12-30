@@ -147,6 +147,10 @@ class InvalidEmailChangeTokenError(Exception):
     """The email-change credential is invalid or no longer usable."""
 
 
+class InvalidEmailAddressError(ValueError):
+    """The supplied email address is invalid."""
+
+
 class UserSuspensionNotAllowedError(Exception):
     """The actor or target account is not eligible for suspension."""
 
@@ -1586,7 +1590,7 @@ def _normalize_email_change_target(  # pyright: ignore[reportUnusedFunction]
             check_deliverability=False,
         )
     except EmailNotValidError as exc:
-        raise ValueError("Invalid email address.") from exc
+        raise InvalidEmailAddressError("Invalid email address.") from exc
 
     normalized_email = validated_email.normalized.casefold()
 
@@ -1731,7 +1735,7 @@ def validate_email_change_request(
             current_password,
             user.password_hash,
         ):
-            raise InvalidCredentialsError("Invalid current password.")
+            raise InvalidCurrentPasswordError("Invalid current password.")
 
         email_change_required = _check_email_change_target(
             session,
@@ -1822,7 +1826,7 @@ def reserve_email_change_delivery_attempt(
             current_password,
             user.password_hash,
         ):
-            raise InvalidCredentialsError("Invalid current password.")
+            raise InvalidCurrentPasswordError("Invalid current password.")
 
         email_change_required = _check_email_change_target(
             session,
@@ -1936,7 +1940,7 @@ def commit_email_change_token_after_delivery(
             current_password,
             user.password_hash,
         ):
-            raise InvalidCredentialsError("Invalid current password.")
+            raise InvalidCurrentPasswordError("Invalid current password.")
 
         email_change_required = _check_email_change_target(
             session,
@@ -4621,7 +4625,7 @@ def change_user_email_as_administrator(
                 )
 
             if not verify_password(current_password, actor.password_hash or ""):
-                raise InvalidCredentialsError("Invalid current password.")
+                raise InvalidCurrentPasswordError("Invalid current password.")
 
             if target is None:
                 raise UserNotFoundError("User account not found.")

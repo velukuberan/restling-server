@@ -299,9 +299,25 @@ def test_admin_email_change_rejects_incorrect_password(
         },
     )
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+    assert response.status_code == 400
+
+    assert response.json() == {
+        "error": {
+            "code": "INVALID_CURRENT_PASSWORD",
+            "message": "The current password is incorrect.",
+        }
+    }
+
     assert response.headers["cache-control"] == "no-store"
+
+    # Incorrect password confirmation must not invalidate
+    # the administrator's session.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert profile_response.status_code == 200
 
     with Session(test_engine) as session:
         stored_target = session.get(User, target_id)
@@ -663,7 +679,24 @@ def test_admin_email_change_rejects_invalid_email(
     )
 
     assert response.status_code == 422
+
+    assert response.json() == {
+        "error": {
+            "code": "INVALID_EMAIL",
+            "message": "Invalid email address.",
+        }
+    }
+
     assert response.headers["cache-control"] == "no-store"
+
+    # Invalid email input must not invalidate
+    # the administrator's session.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert profile_response.status_code == 200
 
     with Session(test_engine) as session:
         stored_target = session.get(User, target_id)
