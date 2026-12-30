@@ -93,13 +93,135 @@ def test_email_change_rejects_incorrect_password(
         },
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 400
+
+    assert response.json() == {
+        "error": {
+            "code": "INVALID_CURRENT_PASSWORD",
+            "message": "The current password is incorrect.",
+        }
+    }
+
+    assert response.headers["cache-control"] == "no-store"
+
+    # Incorrect password confirmation must not invalidate the session.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert profile_response.status_code == 200
 
     with Session(test_engine) as session:
         unchanged_user = session.get(User, user_id)
 
         assert unchanged_user is not None
         assert unchanged_user.email == email
+
+
+@pytest.mark.parametrize(
+    "invalid_email",
+    [
+        "not-an-email",
+        "user@",
+        "@example.com",
+        "   ",
+    ],
+)
+def test_email_change_rejects_invalid_email(
+    api_client: TestClient,
+    test_engine: Engine,
+    invalid_email: str,
+) -> None:
+    """Malformed email addresses must not initiate an email change."""
+    email = f"invalid-email-change-{uuid7().hex}@example.com"
+    password = "A secure invalid email change test passphrase"
+
+    with Session(test_engine) as session:
+        user = User(
+            email=email,
+            normalized_email=email,
+            display_name="Test User",
+            status="active",
+            system_role="user",
+            password_hash=hash_password(password),
+        )
+
+        session.add(user)
+        session.commit()
+
+        user_id = user.id
+
+    login = api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": email,
+            "password": password,
+        },
+    )
+
+    assert login.status_code == 200
+
+    access_token = login.json()["data"]["access_token"]
+
+    with patch(
+        "restling_server.users.email_change.send_email_change_verification"
+    ) as send_verification:
+        response = api_client.post(
+            "/api/v1/users/me/email-change",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+            },
+            json={
+                "email": invalid_email,
+                "current_password": password,
+            },
+        )
+
+        send_verification.assert_not_called()
+
+    assert response.status_code == 422
+
+    assert response.json() == {
+        "error": {
+            "code": "INVALID_EMAIL",
+            "message": "Invalid email address.",
+        }
+    }
+
+    assert response.headers["cache-control"] == "no-store"
+
+    # Invalid email input must not invalidate the session.
+    profile_response = api_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert profile_response.status_code == 200
+
+    with Session(test_engine) as session:
+        stored_user = session.get(User, user_id)
+
+        assert stored_user is not None
+        assert stored_user.email == email
+        assert stored_user.normalized_email == email
+
+        token_count = session.scalar(
+            select(func.count(OneTimeToken.id)).where(
+                OneTimeToken.user_id == user_id,
+                OneTimeToken.purpose == "email_change",
+            )
+        )
+
+        audit_count = session.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.target_user_id == user_id,
+                AuditLog.action == "user.email_change.requested",
+            )
+        )
+
+        assert token_count == 0
+        assert audit_count == 0
 
 
 def test_suspended_user_cannot_request_email_change(
